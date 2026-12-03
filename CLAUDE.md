@@ -1,9 +1,8 @@
 # Development Guidelines
 
 ## Statelessness (hard rule)
-The gateway MUST stay stateless. The ONLY data allowed on disk:
-- the RSA signing key (`GATEWAY_KEY`) — HTTP-signature stability;
-- the Tailscale Funnel node state (`GATEWAY_FUNNEL_DIR`) — stable hostname.
+The gateway MUST stay stateless. The ONLY data allowed on disk is the RSA
+signing key (`GATEWAY_KEY`) — HTTP-signature and peer-id stability.
 
 Do NOT persist anything else: no users, tweets, followers, federation sets,
 caches, or registries. All such data lives in Warpnet (via the public routes)

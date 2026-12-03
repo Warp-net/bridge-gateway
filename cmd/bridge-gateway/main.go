@@ -28,8 +28,8 @@ resulting from the use or misuse of this software.
 // Command bridge-gateway bridges Warpnet with the Fediverse and Nostr. It joins
 // every network named in NODE_NETWORK as an ordinary member node, serves any
 // Warpnet user as an ActivityPub actor and resolves bridged accounts live, so
-// it keeps nothing but its keys on disk. The public host is GATEWAY_HOST behind
-// a reverse proxy, or else self-hosted via embedded Tailscale Funnel.
+// it keeps nothing but its keys on disk. The public host is GATEWAY_HOST, served
+// behind a TLS-terminating reverse proxy.
 //
 // Configuration is environment-only: importing the libp2p stack pulls in
 // warpnet's config.init, whose pflag.Parse would clash with a flag set here.
@@ -53,10 +53,9 @@ import (
 	"github.com/Warp-net/bridge-gateway/internal/nostr"
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 	log "github.com/sirupsen/logrus"
-	"tailscale.com/tsnet"
 )
 
-const version = "0.1.136"
+const version = "0.1.137"
 
 // Developer's switches, not deployment config.
 const (
@@ -79,29 +78,11 @@ func main() {
 	log.Infof("bridge-gateway: starting version %s", version)
 	fediverse.SetVersion(version)
 
-	// GATEWAY_HOST serves a domain of our own behind a TLS-terminating reverse
-	// proxy; without it the public host is a *.ts.net name from Tailscale Funnel.
+	// The public host sits behind a TLS-terminating reverse proxy that forwards
+	// to the loopback listener below.
 	host := os.Getenv("GATEWAY_HOST")
-	var ts *tsnet.Server
 	if host == "" {
-		// The persisted Dir pins the *.ts.net hostname: a new one orphans every
-		// Fediverse follower.
-		ts = &tsnet.Server{
-			Hostname: warp.EnvOr("GATEWAY_FUNNEL_HOSTNAME", "warpnet-gw"),
-			Dir:      warp.EnvOr("GATEWAY_FUNNEL_DIR", "fediverse-gateway-tsnet"),
-			AuthKey:  os.Getenv("TS_AUTHKEY"),
-			UserLogf: log.Infof,
-			Logf:     log.Debugf,
-		}
-		status, err := ts.Up(context.Background())
-		if err != nil {
-			log.Fatalf("bridge-gateway: tailscale funnel: %v", err)
-		}
-		if status.Self == nil || status.Self.DNSName == "" {
-			log.Fatalln("bridge-gateway: tailscale funnel: node has no DNS name (enable MagicDNS + HTTPS for the tailnet)")
-		}
-		host = strings.TrimSuffix(status.Self.DNSName, ".")
-		log.Infof("bridge-gateway: tailscale funnel node up as %s", host)
+		log.Fatalln("bridge-gateway: GATEWAY_HOST is not set")
 	}
 
 	key, err := fediverse.LoadOrCreateKey(warp.EnvOr("GATEWAY_KEY", "fediverse-gateway-key.pem"))
@@ -172,31 +153,19 @@ func main() {
 		}
 	}
 
-	srv := &http.Server{Handler: gateway.Routes(), ReadHeaderTimeout: readHeaderTimeout}
+	srv := &http.Server{Handler: behindProxy(gateway.Routes()), ReadHeaderTimeout: readHeaderTimeout}
 	// A locked limiter never reclaims its window by itself: without the drain
 	// the first burst over budget would 429 everything until a restart.
 	go gateway.Limits.Drain(ctx)
 
 	go func() {
 		log.Infof("bridge-gateway: serving Warpnet users at https://%s/users/{id}", host)
-		if ts == nil {
-			addr := warp.EnvOr("GATEWAY_LISTEN", "127.0.0.1:4090")
-			ln, err := net.Listen("tcp", addr)
-			if err != nil {
-				log.Fatalf("bridge-gateway: listen %s: %v", addr, err)
-			}
-			srv.Handler = behindProxy(srv.Handler)
-			log.Infof("bridge-gateway: serving public https://%s behind a reverse proxy on %s", host, addr)
-			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Fatalf("bridge-gateway: serve: %v", err)
-			}
-			return
-		}
-		ln, err := ts.ListenFunnel("tcp", ":443")
+		addr := warp.EnvOr("GATEWAY_LISTEN", "127.0.0.1:4090")
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			log.Fatalf("bridge-gateway: tailscale funnel: %v", err)
+			log.Fatalf("bridge-gateway: listen %s: %v", addr, err)
 		}
-		log.Infof("bridge-gateway: serving public https://%s via Tailscale Funnel", host)
+		log.Infof("bridge-gateway: serving public https://%s behind a reverse proxy on %s", host, addr)
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("bridge-gateway: serve: %v", err)
 		}
@@ -228,9 +197,6 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 	if debugSrv != nil {
 		_ = debugSrv.Shutdown(shutdownCtx)
-	}
-	if ts != nil {
-		_ = ts.Close()
 	}
 }
 
