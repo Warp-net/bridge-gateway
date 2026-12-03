@@ -55,7 +55,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const version = "0.1.137"
+const version = "0.1.138"
 
 // Developer's switches, not deployment config.
 const (
