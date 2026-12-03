@@ -13,11 +13,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 FROM gcr.io/distroless/static-debian12
 
-# Persisted state — the RSA signing key and the Tailscale node identity (keeps
-# the *.ts.net hostname stable across restarts) — lives in /data. Nothing else
-# is ever written to disk (see CLAUDE.md).
-ENV GATEWAY_KEY=/data/key.pem \
-    GATEWAY_FUNNEL_DIR=/data/tsnet
+# Persisted state — the RSA signing key — lives in /data. Nothing else is ever
+# written to disk (see CLAUDE.md).
+ENV GATEWAY_KEY=/data/key.pem
 VOLUME ["/data"]
 
 COPY --from=builder /usr/local/bin/bridge-gateway /usr/local/bin/bridge-gateway

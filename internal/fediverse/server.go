@@ -111,7 +111,7 @@ var (
 // key and the follower store (followers.go). Warpnet content is never stored
 // here.
 type Gateway struct {
-	Host       string // public hostname, e.g. name.tailnet.ts.net (no scheme)
+	Host       string // public hostname, e.g. bridge.warpnet.site (no scheme)
 	key        *rsa.PrivateKey
 	keyPubPEM  string
 	source     WarpnetSource
@@ -261,7 +261,7 @@ func (g *Gateway) LogsHandler() http.Handler {
 
 // authorizeDebug gates the operator surface (/logs, /debug/pprof) on
 // GATEWAY_LOGS_TOKEN, supplied as ?token= or a Bearer header: without a
-// configured token the surface is disabled (404), so the Funnel-exposed gateway
+// configured token the surface is disabled (404), so the publicly exposed gateway
 // never leaks it publicly by default. It writes the response when it denies.
 func (g *Gateway) authorizeDebug(w http.ResponseWriter, r *http.Request) bool {
 	if g.logsToken == "" {

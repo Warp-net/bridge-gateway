@@ -20,9 +20,9 @@ header). It is a plain `text/plain` dump of the last ~2000 lines. Two listeners 
 - **Standalone plain-HTTP listener** — `GATEWAY_LOGS_ADDR` (`:4080`, bound on the droplet
   host because the container runs `network_mode: host`):
   `http://<droplet-ip>:4080/logs?token=$GATEWAY_LOGS_TOKEN`
-- **Tailscale Funnel public HTTPS** (:443) — `https://<GATEWAY_FUNNEL_HOSTNAME>.<tailnet>.ts.net/logs?token=$GATEWAY_LOGS_TOKEN`
-  (host `warpnet-gw.<tailnet>.ts.net`; the prefix is in `deploy/docker-compose.yml`, the
-  public host is also visible on Mastodon as the `@user@<host>` domain).
+- **Public HTTPS** (:443, Caddy in front) — `https://bridge.warpnet.site/logs?token=$GATEWAY_LOGS_TOKEN`
+  (`GATEWAY_HOST` in `deploy/docker-compose.yml`; the public host is also visible on
+  Mastodon as the `@user@<host>` domain).
 
 There is exactly **one** gateway deployment and it joins every network in `NODE_NETWORK`
 (mainnet and testnet) in a single process, one libp2p node each — so its logs carry both.
@@ -37,8 +37,8 @@ That keeps the named network's lines plus the ones belonging to no network (the 
 surface, the Mastodon bridge), and drops the other network's. Every per-network line is
 rendered with a `[<network>]` tag — `nodeclient`, `nodeserver`, `poller`, `outbound` — so
 a dial failure can be attributed without guessing. `multinet:` lines say which network serves
-a given user. The droplet ip lives in `.github/workflows/build-deploy.yaml` and the funnel
-prefix in `deploy/docker-compose.yml`. **Never commit the token value** — pass it at call
+a given user. The droplet ip lives in `.github/workflows/build-deploy.yaml` and the public
+host in `deploy/docker-compose.yml`. **Never commit the token value** — pass it at call
 time.
 
 ### Reaching it from a restricted sandbox
@@ -53,7 +53,7 @@ curl -sS --proxytunnel -x "$HTTPS_PROXY" \
 ```
 
 `--noproxy '*'` (direct) times out; `-x` without `--proxytunnel` gets a 405 "this proxy
-only accepts HTTPS CONNECT tunnels". The Funnel HTTPS URL works with a normal
+only accepts HTTPS CONNECT tunnels". The public HTTPS URL works with a normal
 `-x "$HTTPS_PROXY"` (it is real TLS on :443).
 
 Fallbacks: `docker logs --since 30m bridge-gateway` on the droplet

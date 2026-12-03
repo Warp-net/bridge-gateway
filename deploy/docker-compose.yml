@@ -21,14 +21,12 @@ services:
       # (http://<host>:4080/logs), still gated by the token above. Leave empty
       # to disable.
       - GATEWAY_LOGS_ADDR=${GATEWAY_LOGS_ADDR:-:4080}
-      # Public HTTPS via embedded Tailscale Funnel (no domain, no cert mgmt).
-      # Provide TS_AUTHKEY as a CI secret.
-      - TS_AUTHKEY=${TS_AUTHKEY:-}
-      - GATEWAY_FUNNEL_HOSTNAME=warpnet-gw
+      # Public host: the domain every Fediverse follower stores. Changing it
+      # orphans them all. The droplet's shared Caddy (it owns 80/443, deployed
+      # from the warpnet repo) terminates TLS for it and proxies to this
+      # loopback listener.
+      - GATEWAY_HOST=bridge.warpnet.site
+      - GATEWAY_LISTEN=127.0.0.1:4090
     volumes:
-      # The live Tailscale node identity is in here, and it is what keeps the
-      # public host warpnet-gw.<tailnet>.ts.net — the domain every existing
-      # Fediverse follower has stored — together with the RSA signing key. A
-      # fresh directory registers a NEW tailnet node instead, which Tailscale
-      # names warpnet-gw-1 because warpnet-gw is taken, orphaning every follower.
+      # The RSA signing key: it signs ActivityPub requests and seeds the peer id.
       - /root/.warpnet-gateway:/data:rw

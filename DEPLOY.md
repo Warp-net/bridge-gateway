@@ -1,55 +1,44 @@
 # Deploying the bridge-gateway
 
 A step-by-step runbook for putting Warpnet users on the Fediverse and Nostr,
-fronted by **Tailscale Funnel** (public HTTPS with no domain and no certificate
-management).
+served on a domain of your own behind a TLS-terminating reverse proxy.
 
-Deployment is three parts: **A)** one-time Tailscale setup in the browser,
-**B)** gathering the Warpnet values, **C)** building and running the container —
-then verifying.
+The official gateway runs at `bridge.warpnet.site`: `GATEWAY_HOST` in
+[deploy/docker-compose.yml](deploy/docker-compose.yml), with TLS terminated by
+the droplet's shared Caddy (deployed from the warpnet repo, which owns ports 80
+and 443 there).
+
+Deployment is three parts: **A)** a domain and a reverse proxy, **B)** gathering
+the Warpnet values, **C)** building and running the container — then verifying.
 
 ## Prerequisites
 
 - **Docker** on the host that will run the gateway.
-- A free **Tailscale** account (created in step A1).
+- A **domain** whose DNS you control, and ports 80 and 443 open on the host.
 - Outbound internet — the gateway joins Warpnet through the network's public
   bootstrap nodes on its own; you don't run or point at a specific node.
 
-The gateway keeps only keys/identity on disk; profiles and the follower graph
-live in Warpnet. It is agnostic to node, user, and network.
+The gateway keeps only its key on disk; profiles and the follower graph live in
+Warpnet. It is agnostic to node, user, and network.
 
 ---
 
-## A. Tailscale setup (one-time, in the browser)
+## A. Domain and reverse proxy
 
-Funnel is gated by your tailnet, so a few one-time toggles are required. Nothing
-is installed on the host — the gateway binary *is* the Tailscale node (embedded
-`tsnet`).
+**A1. DNS.** Point an `A` record for the domain (e.g. `gw.example.org`) at the
+host.
 
-**A1. Account.** Sign in at <https://login.tailscale.com>. This creates your
-tailnet with a domain like `tailXXXXX.ts.net`.
+**A2. Reverse proxy.** The gateway serves plain HTTP on `GATEWAY_LISTEN`
+(`127.0.0.1:4090`). Put a TLS-terminating proxy in front of it, e.g. Caddy,
+which also gets and renews the certificate:
 
-**A2. Enable HTTPS certificates.** At <https://login.tailscale.com/admin/dns>
-turn on **MagicDNS**, then **Enable HTTPS**. (Tailscale issues and renews the
-cert for your `*.ts.net` name automatically; this toggle just permits it.)
-
-**A3. Allow Funnel.** At <https://login.tailscale.com/admin/acls> paste the
-policy (the default allow-all plus a `nodeAttrs` grant for Funnel):
-
-```jsonc
-{
-	"acls": [
-		{ "action": "accept", "src": ["*"], "dst": ["*:*"] },
-	],
-	"nodeAttrs": [
-		{ "target": ["autogroup:member"], "attr": ["funnel"] },
-	],
-}
+```sh
+docker run -d --name gw-proxy --network host -v gw-proxy-data:/data \
+  caddy:2-alpine caddy reverse-proxy --from gw.example.org --to 127.0.0.1:4090
 ```
 
-**A4. Auth key.** At <https://login.tailscale.com/admin/settings/keys> click
-**Generate auth key**: turn **Reusable** on, leave **Ephemeral** off, save, and
-copy the `tskey-auth-...` value — it becomes `TS_AUTHKEY`.
+Any other proxy works if it keeps the `Host` header (HTTP signatures cover it)
+and sets `X-Forwarded-For` (the rate limiter keys clients by it).
 
 ---
 
@@ -110,22 +99,20 @@ docker build -f Dockerfile.bridge-gateway -t bridge-gateway .
 **C2. Run it:**
 
 ```sh
-# TS_AUTHKEY is the key from A4
 docker run -d --name warpnet-gw --network host -v warpnet-gw-data:/data \
-  -e TS_AUTHKEY=tskey-auth-xxxxxxxx \
+  -e GATEWAY_HOST=gw.example.org \
   bridge-gateway
 ```
 
 The gateway joins Warpnet through the network's bootstrap nodes on its own — no
 `NODE_NETWORK` needed (add it only per the table in B).
 
-- The gateway self-hosts via Funnel — you do **not** publish any HTTP ports;
-  Fediverse traffic arrives through Tailscale. `--network host` keeps its
-  Warpnet listeners (TCP 4040 for `warpnet`, 4041 for `testnet`) reachable from
-  other nodes, as in the official deployment.
-- The `/data` volume holds the RSA key and the Tailscale node identity, so the
-  `*.ts.net` hostname and the peer id stay stable across restarts. Nothing else
-  is written to disk.
+- Fediverse traffic arrives through the proxy from A2 on the loopback listener.
+  `--network host` keeps the Warpnet listeners (TCP 4040 for `warpnet`, 4041
+  for `testnet`) reachable from other nodes, as in the official deployment.
+- The `/data` volume holds the RSA key, so the peer id stays stable across
+  restarts. Nothing else is written to disk. `GATEWAY_HOST` is what Fediverse
+  followers store: changing it orphans them.
 - The gateway's libp2p peer id is derived from that RSA key and logged at start
   (`nodeserver: serving … as <peer>`). Users of a self-hosted gateway set it as
   their gateway in the node settings; losing the key changes it.
@@ -143,19 +130,13 @@ docker logs -f warpnet-gw
 Look for:
 
 ```
-bridge-gateway: tailscale funnel node up as warpnet-gw.tailXXXX.ts.net
 bridge-gateway: joined Warpnet (warpnet); any user is resolvable via the network
-bridge-gateway: serving public https://warpnet-gw.tailXXXX.ts.net via Tailscale Funnel
+bridge-gateway: serving public https://gw.example.org behind a reverse proxy on 127.0.0.1:4090
 ```
 
-Any Warpnet user is reachable at `@<warpnet-user-id>@warpnet-gw.tailXXXX.ts.net`.
+Any Warpnet user is reachable at `@<warpnet-user-id>@gw.example.org`.
 
-**D2. (One-time) Disable node key expiry.** At
-<https://login.tailscale.com/admin/machines>, on the `warpnet-gw` row open the
-`⋯` menu → **Disable key expiry** (otherwise the node asks to re-authenticate
-after ~180 days).
-
-**D3. From any Mastodon account**, search `@<warpnet-user-id>@warpnet-gw.tailXXXX.ts.net`:
+**D2. From any Mastodon account**, search `@<warpnet-user-id>@gw.example.org`:
 the profile should resolve, and **Follow** should flip to "Following" (not stay
 pending). The gateway logs `inbox: Follow from …` and `accept: Follow accepted …`.
 
@@ -165,10 +146,10 @@ pending). The gateway logs `inbox: Follow from …` and `accept: Follow accepted
 
 | Symptom                                          | Cause → fix                                                                 |
 | ------------------------------------------------ | --------------------------------------------------------------------------- |
-| Funnel-access error on startup                   | A2 (HTTPS) or A3 (funnel in ACL) not done                                   |
-| a login URL is printed and startup hangs         | `TS_AUTHKEY` empty/expired → regenerate (A4)                                |
+| `GATEWAY_HOST is not set` on startup             | set `GATEWAY_HOST` to the public domain                                     |
+| 502 from the domain                              | gateway not running, or the proxy points at a different `GATEWAY_LISTEN`    |
 | `serving the static profile only` in logs        | couldn't reach Warpnet bootstrap → check outbound internet                  |
-| handle doesn't resolve from Mastodon             | Funnel isn't public (check the D1 Funnel line) or you searched the wrong host |
+| handle doesn't resolve from Mastodon             | DNS or certificate not in place (A1, A2), or you searched the wrong host    |
 | `signature verification failed` on inbound       | host clock drift → sync NTP                                                 |
 
 ---
