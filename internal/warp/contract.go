@@ -28,6 +28,7 @@ resulting from the use or misuse of this software.
 package warp
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -88,7 +89,11 @@ type Requester interface {
 // NodeResponseError reports a node handler failure: warpnet streams
 // event.ResponseError as an ordinary response, so a nil transport error says
 // nothing about success and an unchecked body decodes as an empty result.
+// event.Accepted shares that envelope but is the plain-success reply.
 func NodeResponseError(bt []byte) error {
+	if bytes.Equal(bytes.TrimSpace(bt), []byte(event.Accepted)) {
+		return nil
+	}
 	var possibleError struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
+	"github.com/Warp-net/warpnet/event"
 )
 
 func TestNodeResponseError(t *testing.T) {
@@ -29,6 +30,11 @@ func TestNodeResponseError(t *testing.T) {
 	})
 	t.Run("a non-JSON body is left to the caller", func(t *testing.T) {
 		if err := warp.NodeResponseError([]byte("not json")); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("the node's Accepted reply is not an error", func(t *testing.T) {
+		if err := warp.NodeResponseError([]byte(event.Accepted)); err != nil {
 			t.Fatalf("err = %v", err)
 		}
 	})
