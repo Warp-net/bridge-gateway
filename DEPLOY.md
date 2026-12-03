@@ -4,6 +4,12 @@ A step-by-step runbook for putting Warpnet users on the Fediverse and Nostr,
 fronted by **Tailscale Funnel** (public HTTPS with no domain and no certificate
 management).
 
+The official gateway runs on its own domain, `bridge.warpnet.site`, instead:
+`GATEWAY_HOST` in [deploy/docker-compose.yml](deploy/docker-compose.yml), with TLS
+terminated by the droplet's shared Caddy (deployed from the warpnet repo, which
+owns ports 80 and 443 there). Its DNS `A` record points at the droplet. Part A
+below is then not needed.
+
 Deployment is three parts: **A)** one-time Tailscale setup in the browser,
 **B)** gathering the Warpnet values, **C)** building and running the container —
 then verifying.

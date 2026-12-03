@@ -15,8 +15,7 @@ docker pull ghcr.io/warp-net/bridge-gateway:latest
 
 # One gateway process serves every network, and there can only be one: the
 # libp2p identity comes from a fixed seed, so a second gateway on the same
-# network fights this one for the peer id, and both would drive the same
-# Tailscale node out of /data. Retire the stacks the gateway ran under before
+# network fights this one for the peer id. Retire the stacks the gateway ran under before
 # it was renamed — a no-op once they are gone.
 docker compose -p warpnet-gateway down --remove-orphans >/dev/null 2>&1 || true
 docker rm -f fediverse-gateway fediverse-gateway-testnet >/dev/null 2>&1 || true

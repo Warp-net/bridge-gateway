@@ -313,7 +313,8 @@ func isControlPlane(p string) bool {
 }
 
 // clientIP keys the limiter. Tailscale Funnel's listener preserves the public
-// source address, so RemoteAddr is the real client, not a proxy hop.
+// source address, and behind a reverse proxy the gateway restores it from
+// X-Forwarded-For, so RemoteAddr is the real client, not a proxy hop.
 func clientIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host

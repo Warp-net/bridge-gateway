@@ -32,6 +32,11 @@ no domain, no certificates, no open inbound ports. In a free Tailscale account:
 
 [DEPLOY.md](DEPLOY.md) walks through these screens step by step.
 
+To use a domain of your own instead, skip Tailscale: set `GATEWAY_HOST` to it
+and put a TLS-terminating reverse proxy in front of `GATEWAY_LISTEN`, e.g.
+`caddy reverse-proxy --from <domain> --to 127.0.0.1:4090`. The proxy must
+keep the `Host` header and set `X-Forwarded-For`; Caddy does both by default.
+
 ### 2. Start it
 
 With Docker, from the repository root:
@@ -85,6 +90,8 @@ your gateway and hands it the key that signs their Nostr posts.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
+| `GATEWAY_HOST` | public host served behind a reverse proxy; unset uses Tailscale Funnel | unset |
+| `GATEWAY_LISTEN` | plain-HTTP listener for the reverse proxy when `GATEWAY_HOST` is set | `127.0.0.1:4090` |
 | `TS_AUTHKEY` | Tailscale auth key; needed only until the node state exists | none |
 | `GATEWAY_FUNNEL_HOSTNAME` | first label of the public `*.ts.net` host | `warpnet-gw` |
 | `GATEWAY_KEY` | path of the RSA signing key, created if missing | `/data/key.pem` in Docker |

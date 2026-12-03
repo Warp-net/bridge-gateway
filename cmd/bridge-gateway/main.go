@@ -28,8 +28,8 @@ resulting from the use or misuse of this software.
 // Command bridge-gateway bridges Warpnet with the Fediverse and Nostr. It joins
 // every network named in NODE_NETWORK as an ordinary member node, serves any
 // Warpnet user as an ActivityPub actor and resolves bridged accounts live, so
-// it keeps nothing but its keys on disk. The public host is self-hosted via
-// embedded Tailscale Funnel.
+// it keeps nothing but its keys on disk. The public host is GATEWAY_HOST behind
+// a reverse proxy, or else self-hosted via embedded Tailscale Funnel.
 //
 // Configuration is environment-only: importing the libp2p stack pulls in
 // warpnet's config.init, whose pflag.Parse would clash with a flag set here.
@@ -38,6 +38,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -55,7 +56,7 @@ import (
 	"tailscale.com/tsnet"
 )
 
-const version = "0.1.135"
+const version = "0.1.136"
 
 // Developer's switches, not deployment config.
 const (
@@ -78,24 +79,30 @@ func main() {
 	log.Infof("bridge-gateway: starting version %s", version)
 	fediverse.SetVersion(version)
 
-	// The persisted Dir pins the *.ts.net hostname: a new one orphans every
-	// Fediverse follower.
-	ts := &tsnet.Server{
-		Hostname: warp.EnvOr("GATEWAY_FUNNEL_HOSTNAME", "warpnet-gw"),
-		Dir:      warp.EnvOr("GATEWAY_FUNNEL_DIR", "fediverse-gateway-tsnet"),
-		AuthKey:  os.Getenv("TS_AUTHKEY"),
-		UserLogf: log.Infof,
-		Logf:     log.Debugf,
+	// GATEWAY_HOST serves a domain of our own behind a TLS-terminating reverse
+	// proxy; without it the public host is a *.ts.net name from Tailscale Funnel.
+	host := os.Getenv("GATEWAY_HOST")
+	var ts *tsnet.Server
+	if host == "" {
+		// The persisted Dir pins the *.ts.net hostname: a new one orphans every
+		// Fediverse follower.
+		ts = &tsnet.Server{
+			Hostname: warp.EnvOr("GATEWAY_FUNNEL_HOSTNAME", "warpnet-gw"),
+			Dir:      warp.EnvOr("GATEWAY_FUNNEL_DIR", "fediverse-gateway-tsnet"),
+			AuthKey:  os.Getenv("TS_AUTHKEY"),
+			UserLogf: log.Infof,
+			Logf:     log.Debugf,
+		}
+		status, err := ts.Up(context.Background())
+		if err != nil {
+			log.Fatalf("bridge-gateway: tailscale funnel: %v", err)
+		}
+		if status.Self == nil || status.Self.DNSName == "" {
+			log.Fatalln("bridge-gateway: tailscale funnel: node has no DNS name (enable MagicDNS + HTTPS for the tailnet)")
+		}
+		host = strings.TrimSuffix(status.Self.DNSName, ".")
+		log.Infof("bridge-gateway: tailscale funnel node up as %s", host)
 	}
-	status, err := ts.Up(context.Background())
-	if err != nil {
-		log.Fatalf("bridge-gateway: tailscale funnel: %v", err)
-	}
-	if status.Self == nil || status.Self.DNSName == "" {
-		log.Fatalln("bridge-gateway: tailscale funnel: node has no DNS name (enable MagicDNS + HTTPS for the tailnet)")
-	}
-	host := strings.TrimSuffix(status.Self.DNSName, ".")
-	log.Infof("bridge-gateway: tailscale funnel node up as %s", host)
 
 	key, err := fediverse.LoadOrCreateKey(warp.EnvOr("GATEWAY_KEY", "fediverse-gateway-key.pem"))
 	if err != nil {
@@ -172,6 +179,19 @@ func main() {
 
 	go func() {
 		log.Infof("bridge-gateway: serving Warpnet users at https://%s/users/{id}", host)
+		if ts == nil {
+			addr := warp.EnvOr("GATEWAY_LISTEN", "127.0.0.1:4090")
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				log.Fatalf("bridge-gateway: listen %s: %v", addr, err)
+			}
+			srv.Handler = behindProxy(srv.Handler)
+			log.Infof("bridge-gateway: serving public https://%s behind a reverse proxy on %s", host, addr)
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("bridge-gateway: serve: %v", err)
+			}
+			return
+		}
 		ln, err := ts.ListenFunnel("tcp", ":443")
 		if err != nil {
 			log.Fatalf("bridge-gateway: tailscale funnel: %v", err)
@@ -209,5 +229,21 @@ func main() {
 	if debugSrv != nil {
 		_ = debugSrv.Shutdown(shutdownCtx)
 	}
-	_ = ts.Close()
+	if ts != nil {
+		_ = ts.Close()
+	}
+}
+
+// behindProxy keys the rate limiter by the client the proxy saw: on the
+// loopback listener every RemoteAddr is the proxy itself. The last
+// X-Forwarded-For entry is the one the proxy appended, so a client cannot
+// spoof it.
+func behindProxy(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			ip := strings.TrimSpace(xff[strings.LastIndexByte(xff, ',')+1:])
+			r.RemoteAddr = net.JoinHostPort(ip, "0")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
