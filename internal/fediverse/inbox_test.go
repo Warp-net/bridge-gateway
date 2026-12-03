@@ -268,6 +268,28 @@ func TestHandleInboxForwardsTranslatedActivities(t *testing.T) {
 		}
 	})
 
+	// Only the followed user's own node accepts the unfollow; any other member
+	// refuses it as not from its author.
+	t.Run("an Undo of a Follow goes to the followed user's node", func(t *testing.T) {
+		fx := newInboxFixture(t)
+		fr := &syncRequester{}
+		fx.g.Requester = fr
+
+		req := fx.post(t, map[string]any{
+			"type": "Undo", "actor": fx.actor,
+			"object": map[string]any{"type": TypeFollow, "object": "https://gw.example/users/alice"},
+		})
+		w := httptest.NewRecorder()
+		fx.g.handleInbox(w, req, "")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("status = %d", w.Code)
+		}
+		waitFor(t, "the unfollow to be forwarded", func() bool { return fr.route() == warp.RoutePostUnfollow })
+		if fr.owner() != "alice" {
+			t.Fatalf("sent to the node of %q, want alice's", fr.owner())
+		}
+	})
+
 	t.Run("an untranslatable activity is acknowledged, not handled", func(t *testing.T) {
 		fx := newInboxFixture(t)
 		fr := &syncRequester{}
@@ -510,23 +532,35 @@ type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("broken pipe") }
 
-// syncRequester records the last forwarded route/payload. The inbox forwards on
-// its own goroutine, so the recorder a test polls must be synchronised.
+// syncRequester records the last forwarded route/payload and the user whose
+// node it was sent to ("" for a broadcast). The inbox forwards on its own
+// goroutine, so the recorder a test polls must be synchronised.
 type syncRequester struct {
 	mu          sync.Mutex
 	lastRoute   string
 	lastPayload any
+	lastOwner   string
 }
 
 func (s *syncRequester) Request(route string, payload any) ([]byte, error) {
+	return s.record("", route, payload)
+}
+
+func (s *syncRequester) RequestUser(userID, route string, payload any) ([]byte, error) {
+	return s.record(userID, route, payload)
+}
+
+func (s *syncRequester) record(owner, route string, payload any) ([]byte, error) {
 	s.mu.Lock()
-	s.lastRoute, s.lastPayload = route, payload
+	s.lastRoute, s.lastPayload, s.lastOwner = route, payload, owner
 	s.mu.Unlock()
 	return []byte(`["accepted"]`), nil
 }
 
-func (s *syncRequester) RequestUser(_, route string, payload any) ([]byte, error) {
-	return s.Request(route, payload)
+func (s *syncRequester) owner() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastOwner
 }
 
 func (s *syncRequester) route() string {
