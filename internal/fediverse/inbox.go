@@ -126,6 +126,7 @@ func (g *Gateway) handleInbox(w http.ResponseWriter, r *http.Request, user strin
 
 // handleInboundActivity translates a non-Follow inbound activity into a Warpnet
 // route and forwards it to the owner's node, bounded by the delivery semaphore.
+// Any other member refuses a write such as an unfollow as not from its author.
 func (g *Gateway) handleInboundActivity(ctx context.Context, w http.ResponseWriter, typ string, raw map[string]any) {
 	route, payload, localUser, ok := g.translateInbound(ctx, raw)
 	if !ok {
@@ -142,7 +143,7 @@ func (g *Gateway) handleInboundActivity(ctx context.Context, w http.ResponseWrit
 	case g.sem <- struct{}{}:
 		go func() {
 			defer func() { <-g.sem }()
-			bt, err := g.RequestForUser(localUser, route, payload)
+			bt, err := g.Requester.RequestUser(localUser, route, payload)
 			if err == nil {
 				// A node handler rejection (rate limit, authorship) streams
 				// back as an ordinary response, so a nil error alone would
