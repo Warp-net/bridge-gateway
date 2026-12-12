@@ -50,6 +50,7 @@ type inboundNodes struct {
 	followers map[string][]string
 	calls     []followCall
 	replies   []warp.Tweet
+	retweets  []warp.Tweet
 	down      bool
 }
 
@@ -67,6 +68,10 @@ func (n *inboundNodes) RequestUser(userID, route string, payload any) ([]byte, e
 	if reply, ok := payload.(warp.Tweet); ok && route == warp.RoutePostReply {
 		n.replies = append(n.replies, reply)
 		return json.Marshal(reply)
+	}
+	if retweet, ok := payload.(warp.Tweet); ok && route == warp.RoutePostRetweet {
+		n.retweets = append(n.retweets, retweet)
+		return json.Marshal(retweet)
 	}
 	n.calls = append(n.calls, followCall{route: route, ev: payload.(warp.NewFollowEvent)})
 	return json.Marshal(struct{}{})
@@ -242,5 +247,37 @@ func TestNostrInboundDeliversADirectReply(t *testing.T) {
 	in.onReply(mention)
 	if len(nodes.replies) != 0 {
 		t.Fatalf("a note that does not answer alice's tweet is delivered: %+v", nodes.replies)
+	}
+}
+
+func TestNostrInboundDeliversARepost(t *testing.T) {
+	nodes := &inboundNodes{}
+	in, fx := newTestInbound(t, nodes, aliceULID)
+	alice := fx.pk(t, aliceULID)
+	fx.pub.PublishPost(aliceULID, warp.Tweet{Id: "TWEET1", RootId: "TWEET1", UserId: aliceULID, Text: "hello nostr"})
+	published := fx.relay.Published(alice, KindNote)
+	if len(published) != 1 {
+		t.Fatalf("published = %d notes, want 1", len(published))
+	}
+	post := published[0].ID.Hex()
+	fan := nostrtest.NewKey()
+	now := time.Now().Unix()
+
+	for _, kind := range []int{kindRepost, kindGenericRepost} {
+		nodes.retweets = nil
+		in.onRepost(fromLibEvent(fan.Sign(t, kind, "", now, []string{"e", post}, []string{"p", alice})))
+		if len(nodes.retweets) != 1 {
+			t.Fatalf("kind %d: retweets = %+v, want one", kind, nodes.retweets)
+		}
+		got := nodes.retweets[0]
+		if got.Id != "TWEET1" || got.UserId != aliceULID || got.RetweetedBy == nil || *got.RetweetedBy != Handle(fan.PK) {
+			t.Fatalf("kind %d: retweet = %+v", kind, got)
+		}
+	}
+
+	nodes.retweets = nil
+	in.onRepost(fromLibEvent(fan.Sign(t, kindRepost, "", now, []string{"e", fx.note.ID.Hex()}, []string{"p", alice})))
+	if len(nodes.retweets) != 0 {
+		t.Fatalf("a repost of someone else's note is delivered: %+v", nodes.retweets)
 	}
 }

@@ -37,11 +37,11 @@ import (
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 )
 
-// nostrInbound delivers Nostr follows and replies of consenting Warpnet users
-// to their nodes, as the fediverse inbox does for Mastodon: a kind 3 list
-// naming a user's key is a follow, the author's next list without it an
-// unfollow, and a kind 1 whose parent is the user's published tweet a reply.
-// The followers already stored on a node are read back when its user is
+// nostrInbound delivers Nostr follows, replies and reposts of consenting
+// Warpnet users to their nodes, as the fediverse inbox does for Mastodon: a
+// kind 3 list naming a user's key is a follow, the author's next list without
+// it an unfollow, a kind 1 whose parent is the user's published tweet a reply,
+// and a kind 6 or 16 of that tweet a retweet. The followers already stored on a node are read back when its user is
 // added, so the gateway keeps no state of its own.
 
 const (
@@ -172,10 +172,10 @@ func (in *nostrInbound) keys() (owners, followers []string) {
 	return owners, followers
 }
 
-// Run keeps three subscriptions on the default relays: lists naming a watched
+// Run keeps four subscriptions on the default relays: lists naming a watched
 // user, which bring follows, the known followers' lists, which bring
-// unfollows, and new notes tagging a watched user, which bring replies. All
-// are re-opened whenever either set changes.
+// unfollows, and new notes and reposts tagging a watched user, which bring
+// replies and retweets. All are re-opened whenever either set changes.
 func (in *nostrInbound) Run(ctx context.Context) {
 	for {
 		owners, followers := in.keys()
@@ -188,6 +188,9 @@ func (in *nostrInbound) Run(ctx context.Context) {
 			go in.pub.bridge.relays.subscribe(subCtx, relays, nostrFilter{
 				Kinds: []int{KindNote}, Tags: map[string][]string{"p": owners},
 			}, in.onReply)
+			go in.pub.bridge.relays.subscribe(subCtx, relays, nostrFilter{
+				Kinds: []int{kindRepost, kindGenericRepost}, Tags: map[string][]string{"p": owners},
+			}, in.onRepost)
 		}
 		if len(followers) > 0 {
 			go in.pub.bridge.relays.subscribe(subCtx, relays, nostrFilter{
@@ -327,6 +330,40 @@ func (in *nostrInbound) onReply(ev nostrEvent) {
 		return
 	}
 	warp.NetLog(in.pub.network).Infof("nostr: delivered reply %s to %s", ev.ID, owner)
+}
+
+// onRepost delivers a repost of a watched user's published tweet as a retweet,
+// the way the fediverse inbox turns a Mastodon Announce into one.
+func (in *nostrInbound) onRepost(ev nostrEvent) {
+	if _, own := in.pub.keys.owner(ev.PubKey); own {
+		return
+	}
+	target, _ := repostTarget(ev)
+	if target == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), nostrPublishTimeout)
+	defer cancel()
+	owner, tweetID, ok := in.warpnetTweet(ctx, target)
+	if !ok || !in.pub.consents(owner) {
+		return
+	}
+	by := Handle(ev.PubKey)
+	bt, err := in.req.RequestUser(owner, warp.RoutePostRetweet, warp.Tweet{
+		Id:          tweetID,
+		RootId:      tweetID,
+		UserId:      owner,
+		RetweetedBy: &by,
+		CreatedAt:   time.Now(),
+	})
+	if err == nil {
+		err = warp.NodeResponseError(bt)
+	}
+	if err != nil {
+		warp.NetLog(in.pub.network).Warnf("nostr: delivering repost %s to %s: %v", ev.ID, owner, err)
+		return
+	}
+	warp.NetLog(in.pub.network).Infof("nostr: delivered repost %s to %s", ev.ID, owner)
 }
 
 // warpnetTweet names the tweet behind a watched user's note: the gateway
