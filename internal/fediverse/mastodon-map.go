@@ -115,14 +115,15 @@ func isMostrHost(host string) bool {
 // plus the counts that cost three extra collection fetches over ActivityPub, and
 // images the instance has already cached rather than links into the origin's CDN.
 func restAccountToUser(handle string, acc map[string]any, nodeID string) warp.User {
-	name := asString(acc["display_name"])
+	codes := emojiShortcodes(acc["emojis"])
+	name := stripShortcodes(asString(acc["display_name"]), codes)
 	if name == "" {
 		name = asString(acc["username"])
 	}
 	u := warp.User{
 		Id:                 handle,
 		Username:           name,
-		Bio:                stripper.StripTags(asString(acc["note"])),
+		Bio:                stripShortcodes(stripper.StripTags(asString(acc["note"])), codes),
 		NodeId:             nodeID,
 		Network:            networkOfHandle(handle),
 		AvatarKey:          restImageURL(acc["avatar"]),
@@ -156,14 +157,16 @@ func restImageURL(v any) string {
 // the WebFinger id (and the Warpnet user id); nodeID is the gateway peer that
 // serves it.
 func actorToUser(handle, actorURL string, m map[string]any, nodeID string) warp.User {
+	codes := emojiShortcodes(m["tag"])
 	name, _ := m["name"].(string)
+	name = stripShortcodes(name, codes)
 	if name == "" {
 		name, _ = m["preferredUsername"].(string)
 	}
 	u := warp.User{
 		Id:                 handle,
 		Username:           name,
-		Bio:                stripper.StripTags(asString(m["summary"])),
+		Bio:                stripShortcodes(stripper.StripTags(asString(m["summary"])), codes),
 		NodeId:             nodeID,
 		Network:            networkOfHandle(handle),
 		AvatarKey:          asImageURL(m["icon"]),
@@ -200,7 +203,7 @@ func noteToTweet(authorHandle string, note map[string]any) (warp.Tweet, bool) {
 		// ParentId; replies point both at the parent (AP gives only the
 		// immediate inReplyTo, not the thread root).
 		RootId:    id,
-		Text:      htmlToText(asString(note["content"])),
+		Text:      stripShortcodes(htmlToText(asString(note["content"])), emojiShortcodes(note["tag"])),
 		UserId:    username,
 		Username:  username,
 		CreatedAt: parseAPTime(asString(note["published"])),
@@ -252,6 +255,48 @@ var lineBreakTags = regexp.MustCompile(`(?i)<br\s*/?>|</p>`)
 // fallback) survive tag stripping instead of gluing onto the comment.
 func htmlToText(html string) string {
 	return strings.TrimSpace(stripper.StripTags(lineBreakTags.ReplaceAllString(html, "\n")))
+}
+
+// emojiShortcodes lists the :shortcode: forms of the custom emoji an object
+// declares: AP tags of type Emoji ({"name": ":blob:"}) or REST emojis
+// ({"shortcode": "blob"}).
+func emojiShortcodes(v any) []string {
+	var codes []string
+	for _, e := range asSlice(v) {
+		em := asMap(e)
+		code := asString(em["shortcode"])
+		if code == "" && asString(em["type"]) == "Emoji" {
+			code = asString(em["name"])
+		}
+		code = strings.Trim(code, ":")
+		if code != "" {
+			codes = append(codes, ":"+code+":")
+		}
+	}
+	return codes
+}
+
+var spaceRun = regexp.MustCompile(`[ \t]{2,}`)
+
+// stripShortcodes drops the declared custom-emoji shortcodes from text: Warpnet
+// clients render text only, so a shortcode would show up literally. Only the
+// declared ones go, so "10:30:00" or an undeclared :word: stays intact.
+func stripShortcodes(text string, codes []string) string {
+	if len(codes) == 0 {
+		return text
+	}
+	stripped := text
+	for _, code := range codes {
+		stripped = strings.ReplaceAll(stripped, code, "")
+	}
+	if stripped == text {
+		return text
+	}
+	lines := strings.Split(spaceRun.ReplaceAllString(stripped, " "), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 // quotedNoteURL reads the quote properties Fediverse servers attach to a quote

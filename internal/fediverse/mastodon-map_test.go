@@ -445,3 +445,55 @@ func TestRestAccountToUser(t *testing.T) {
 		t.Errorf("website = %v", u.Website)
 	}
 }
+
+func TestStripShortcodes(t *testing.T) {
+	codes := emojiShortcodes([]any{
+		map[string]any{"type": "Emoji", "name": ":ace_heart:"},
+		map[string]any{"type": "Emoji", "name": "intersex"},
+		map[string]any{"type": "Hashtag", "name": "#art"},
+		map[string]any{"shortcode": "blob"},
+	})
+	if want := []string{":ace_heart:", ":intersex:", ":blob:"}; !reflect.DeepEqual(codes, want) {
+		t.Fatalf("codes = %v, want %v", codes, want)
+	}
+	cases := []struct{ in, want string }{
+		{":ace_heart: fleur cadavre :ace_heart: 20$", "fleur cadavre 20$"},
+		{"| 25 | :intersex: | :undeclared: |", "| 25 | | :undeclared: |"},
+		{"a:blob::blob:b\n:blob: second line", "ab\nsecond line"},
+		{"at 10:30:00  keep  spacing", "at 10:30:00  keep  spacing"},
+	}
+	for _, c := range cases {
+		if got := stripShortcodes(c.in, codes); got != c.want {
+			t.Errorf("stripShortcodes(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := stripShortcodes("x :blob:", nil); got != "x :blob:" {
+		t.Fatalf("no declared emoji must leave text intact, got %q", got)
+	}
+}
+
+func TestMappersStripCustomEmoji(t *testing.T) {
+	tag := []any{map[string]any{"type": "Emoji", "name": ":heart:"}}
+	emojis := []any{map[string]any{"shortcode": "heart"}}
+
+	u := actorToUser("a@b", "", map[string]any{"name": ":heart: Ann", "summary": "<p>hi :heart:</p>", "tag": tag}, "n")
+	if u.Username != "Ann" || u.Bio != "hi" {
+		t.Fatalf("actor: name %q bio %q", u.Username, u.Bio)
+	}
+	u = actorToUser("a@b", "", map[string]any{"name": ":heart:", "preferredUsername": "ann", "tag": tag}, "n")
+	if u.Username != "ann" {
+		t.Fatalf("an emoji-only name must fall back to preferredUsername, got %q", u.Username)
+	}
+	u = restAccountToUser("a@b", map[string]any{"display_name": "Ann :heart:", "note": "hi :heart:", "emojis": emojis}, "n")
+	if u.Username != "Ann" || u.Bio != "hi" {
+		t.Fatalf("rest account: name %q bio %q", u.Username, u.Bio)
+	}
+	tw, ok := noteToTweet("a@b", map[string]any{"type": TypeNote, "id": "https://b/1", "content": "<p>love :heart:</p>", "tag": tag})
+	if !ok || tw.Text != "love" {
+		t.Fatalf("note text = %q", tw.Text)
+	}
+	tw, ok = restBaseTweet("b", map[string]any{"uri": "https://b/2", "content": "<p>love :heart:</p>", "emojis": emojis})
+	if !ok || tw.Text != "love" {
+		t.Fatalf("rest status text = %q", tw.Text)
+	}
+}

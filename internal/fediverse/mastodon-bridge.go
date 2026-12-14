@@ -893,7 +893,7 @@ func (b *MastodonBridge) nativizeOwnStatus(t *warp.Tweet, account map[string]any
 	t.UserId = owner
 	t.Network = ""
 	t.Username = owner
-	if name := asString(account["display_name"]); name != "" {
+	if name := stripShortcodes(asString(account["display_name"]), emojiShortcodes(account["emojis"])); name != "" {
 		t.Username = name
 	}
 }
@@ -962,7 +962,7 @@ func restBaseTweet(host string, s map[string]any) (warp.Tweet, bool) {
 	t := warp.Tweet{
 		Id:        uri,
 		RootId:    uri,
-		Text:      htmlToText(asString(s["content"])),
+		Text:      stripShortcodes(htmlToText(asString(s["content"])), emojiShortcodes(s["emojis"])),
 		UserId:    handle,
 		Username:  handle,
 		CreatedAt: parseAPTime(asString(s["created_at"])),
