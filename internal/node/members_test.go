@@ -102,14 +102,17 @@ func TestMemberOwnersSkipsWhatIsNotANativeOwner(t *testing.T) {
 			"alice-node":   ownerInfo(aliceULID),
 			"gateway":      ownerInfo(warp.DefaultOwnerHandle),
 			"ap-node":      ownerInfo(warp.APFollowerPrefix + "aHR0cHM6Ly9tLmV4YW1wbGU"),
-			"no-owner":     `{"type":"bootstrap","owner_id":""}`,
+			"no-owner":     `{"type":"member","owner_id":""}`,
+			"relay":        ownerInfo("bootstrap"),
+			"moderator":    ownerInfo("None"),
+			"too-long":     ownerInfo(aliceULID + "0"),
 			"rate-limited": `{"code":5001,"message":"middleware: too many requests for this route"}`,
 			"broken":       `not json`,
 			"wrong-shape":  `["owner_id"]`,
 		},
 		errs: map[peer.ID]error{"offline": errors.New("failed to dial: no addresses")},
 	}
-	n := newOwnersNode(t, a, "gateway", "ap-node", "no-owner", "rate-limited", "broken", "wrong-shape", "offline", "alice-node")
+	n := newOwnersNode(t, a, "gateway", "ap-node", "no-owner", "relay", "moderator", "too-long", "rate-limited", "broken", "wrong-shape", "offline", "alice-node")
 
 	if got := n.MemberOwners(); !slices.Equal(got, []string{aliceULID}) {
 		t.Fatalf("owners = %v, want only the native owner", got)
@@ -177,7 +180,7 @@ func TestMemberOwnersBoundsTheInflightInfoRequests(t *testing.T) {
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
-		return []byte(ownerInfo(fmt.Sprintf("01OWNER%019s", string(p)[5:]))), nil
+		return []byte(ownerInfo("01M4BG32BRBD7B7JWMXD0760" + string(p)[5:])), nil
 	}
 
 	got := n.MemberOwners()
