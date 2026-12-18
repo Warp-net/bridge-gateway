@@ -36,6 +36,7 @@ import (
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/oklog/ulid/v2"
 )
 
 const (
@@ -177,8 +178,8 @@ func (n *Node) ownerCandidates() []peer.ID {
 	return candidates
 }
 
-// memberOwner reads p's owner from its node info. Another gateway's owner is a
-// bridged handle, not a Warpnet user, and is skipped.
+// memberOwner reads p's owner from its node info. Only a ULID is a Warpnet
+// user: relays answer "bootstrap", moderators "None", gateways a bridged handle.
 func (n *Node) memberOwner(p peer.ID) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), perPeerTimeout)
 	defer cancel()
@@ -189,8 +190,13 @@ func (n *Node) memberOwner(p peer.ID) (string, bool) {
 	var info struct {
 		OwnerId string `json:"owner_id"`
 	}
-	if json.Unmarshal(bt, &info) != nil || info.OwnerId == "" || warp.IsBridgedUserID(info.OwnerId) {
+	if json.Unmarshal(bt, &info) != nil || !isUserID(info.OwnerId) {
 		return "", false
 	}
 	return info.OwnerId, true
+}
+
+func isUserID(id string) bool {
+	_, err := ulid.ParseStrict(id)
+	return err == nil
 }
