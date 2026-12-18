@@ -316,9 +316,9 @@ func (l *Live) pushToFollowers(t warp.Tweet, followers []string) {
 // RunScanner rebuilds the follow graph from Warpnet: every native user's
 // followings that are Nostr accounts. Nothing is stored, so a restart
 // recovers the graph from the network alone.
-func (l *Live) RunScanner(ctx context.Context, req warp.Requester, scanUser string) {
+func (l *Live) RunScanner(ctx context.Context, req warp.Requester) {
 	for {
-		l.scan(req, scanUser)
+		l.scan(req)
 		select {
 		case <-ctx.Done():
 			return
@@ -327,9 +327,9 @@ func (l *Live) RunScanner(ctx context.Context, req warp.Requester, scanUser stri
 	}
 }
 
-func (l *Live) scan(req warp.Requester, scanUser string) {
-	for _, u := range warp.NativeUsers(req, scanUser) {
-		fbt, ferr := req.RequestUser(u.Id, warp.RouteGetFollowings, warp.GetFollowersEvent{UserId: u.Id})
+func (l *Live) scan(req warp.Requester) {
+	for _, user := range warp.NativeUsers(req) {
+		fbt, ferr := req.RequestUser(user, warp.RouteGetFollowings, warp.GetFollowersEvent{UserId: user})
 		if ferr != nil || warp.NodeResponseError(fbt) != nil {
 			continue
 		}
@@ -345,7 +345,7 @@ func (l *Live) scan(req warp.Requester, scanUser string) {
 		}
 		// An empty read is not authoritative (see outboundFederation.scan).
 		if len(pks) > 0 {
-			l.setFollowings(u.Id, pks)
+			l.setFollowings(user, pks)
 		}
 	}
 }

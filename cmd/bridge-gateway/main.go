@@ -55,7 +55,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const version = "0.1.139"
+const version = "0.1.140"
 
 // Developer's switches, not deployment config.
 const (
@@ -138,10 +138,10 @@ func main() {
 		for _, n := range nodes {
 			n.Serve(warp.DefaultOwnerHandle, routes(gateway, nostrHub, n))
 			federations[n] = fediverse.NewOutboundFederation(ctx, n, gateway)
-			go federations[n].RunScanner(warp.DefaultOwnerHandle)
+			go federations[n].RunScanner()
 		}
 		if nostrHub != nil {
-			nostrHub.Run(ctx, warp.DefaultOwnerHandle)
+			nostrHub.Run(ctx)
 		}
 		gateway.OnFollowed = func(localUser string) {
 			n, ok := multiNode.Locate(localUser)

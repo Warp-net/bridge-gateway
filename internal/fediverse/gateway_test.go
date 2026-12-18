@@ -363,42 +363,42 @@ func TestScanKeepsFederatingOnEmptyFollowerBlip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	usersJSON, _ := json.Marshal(warp.UsersResponse{Users: []warp.User{{Id: "alice"}}})
 	withFollower, _ := json.Marshal(warp.FollowersResponse{
 		Followers: []string{encodeActorID("https://mastodon.social/users/warpnet")},
 	})
 	empty, _ := json.Marshal(warp.FollowersResponse{})
 
-	req := &scanRequester{users: usersJSON, followers: withFollower}
+	req := &scanRequester{owners: []string{"alice"}, followers: withFollower}
 	o := NewOutboundFederation(ctx, req, testGateway(t))
 
-	o.scan("alice")
+	o.scan()
 	if !o.federating("alice") {
 		t.Fatal("a user with an ap: follower must be federated")
 	}
 
 	req.followers = empty // owner node unreachable — broadcast answers empty
-	o.scan("alice")
+	o.scan()
 	if !o.federating("alice") {
 		t.Fatal("stopped federating on a single empty read")
 	}
 
-	o.scan("alice") // still empty — a real unfollow
+	o.scan() // still empty — a real unfollow
 	if o.federating("alice") {
 		t.Fatal("a repeated empty read must stop federation")
 	}
 }
 
-// scanRequester serves scan(): the user page and a swappable follower list.
+// scanRequester serves scan(): the member nodes' owners and a swappable
+// follower list.
 type scanRequester struct {
-	users     []byte
+	owners    []string
 	followers []byte
 }
 
+func (r *scanRequester) MemberOwners() []string { return r.owners }
+
 func (r *scanRequester) Request(route string, _ any) ([]byte, error) {
 	switch route {
-	case warp.RouteGetUsers:
-		return r.users, nil
 	case warp.RouteGetFollowers:
 		return r.followers, nil
 	}

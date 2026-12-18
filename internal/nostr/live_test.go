@@ -29,20 +29,25 @@ package nostr
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Warp-net/bridge-gateway/internal/nostr/nostrtest"
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 )
 
-// nostrScanRequester serves a users page and per-user followings for the scan.
+// nostrScanRequester names the member nodes' owners and serves per-user
+// followings for the scan; it lists no users, so a scan that pages them reads
+// nobody.
 type nostrScanRequester struct {
-	users      []warp.User
+	owners     []string
 	followings map[string][]string
 }
 
-func (s nostrScanRequester) Request(route string, _ any) ([]byte, error) {
-	return json.Marshal(warp.UsersResponse{Users: s.users})
+func (s nostrScanRequester) MemberOwners() []string { return s.owners }
+
+func (s nostrScanRequester) Request(string, any) ([]byte, error) {
+	return nil, errors.New("the scan must not broadcast")
 }
 
 func (s nostrScanRequester) RequestUser(userID, route string, _ any) ([]byte, error) {
@@ -53,21 +58,28 @@ func TestNostrLiveScanRebuildsFollows(t *testing.T) {
 	alice, bob := nostrtest.NewKey(), nostrtest.NewKey()
 	live := newLive(testNostrBridge(t), nil)
 	live.scan(nostrScanRequester{
-		users: []warp.User{{Id: "01NATIVE"}, {Id: Handle(alice.PK), Network: warp.NostrNetwork}, {Id: "01EMPTY"}},
+		owners: []string{"01NATIVE", "01EMPTY"},
 		followings: map[string][]string{
 			"01NATIVE": {Handle(alice.PK), "bob@mastodon.social", "01WARP"},
 			"01EMPTY":  {},
 		},
-	}, warp.DefaultOwnerHandle)
+	})
 	if f := live.FollowersOf(alice.PK); len(f) != 1 || f[0] != "01NATIVE" {
 		t.Fatalf("followers of alice = %v", f)
 	}
 	live.SetFollow("01NATIVE", Handle(bob.PK), false)
 	live.scan(nostrScanRequester{
-		users:      []warp.User{{Id: "01NATIVE"}},
+		owners:     []string{"01NATIVE"},
 		followings: map[string][]string{"01NATIVE": {Handle(bob.PK)}},
-	}, warp.DefaultOwnerHandle)
+	})
 	if len(live.FollowersOf(alice.PK)) != 0 || len(live.FollowersOf(bob.PK)) != 1 {
 		t.Fatal("a scan must replace what it read for a user")
 	}
+
+	t.Run("an offline user keeps the follows read before", func(t *testing.T) {
+		live.scan(nostrScanRequester{})
+		if len(live.FollowersOf(bob.PK)) != 1 {
+			t.Fatal("a user missing from one scan must not lose their follows")
+		}
+	})
 }

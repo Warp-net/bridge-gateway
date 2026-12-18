@@ -45,6 +45,7 @@ import (
 const (
 	RouteGetUser       = event.PUBLIC_GET_USER
 	RouteGetUsers      = event.PUBLIC_GET_USERS
+	RouteGetInfo       = event.PUBLIC_GET_INFO
 	RouteGetTweet      = event.PUBLIC_GET_TWEET
 	RouteGetTweets     = event.PUBLIC_GET_TWEETS
 	RouteGetFollowers  = event.PUBLIC_GET_FOLLOWERS

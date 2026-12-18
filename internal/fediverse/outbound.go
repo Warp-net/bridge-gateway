@@ -265,10 +265,9 @@ const (
 // (users with at least one ap: follower) on startup and periodically, so the
 // gateway persists nothing locally: federation resumes after a restart from the
 // network alone, and stops when a user's last Fediverse follower unfollows.
-// scanUser is the user id sent with the listing request (the node requires one).
-func (o *OutboundFederation) RunScanner(scanUser string) {
+func (o *OutboundFederation) RunScanner() {
 	for {
-		o.scan(scanUser)
+		o.scan()
 		select {
 		case <-o.ctx.Done():
 			return
@@ -277,56 +276,36 @@ func (o *OutboundFederation) RunScanner(scanUser string) {
 	}
 }
 
-// scan pages through the users known to the network and reconciles pollers with
-// the ap: follower graph. Users whose follower list could not be read are left
-// untouched (never stopped on a transient error).
-func (o *OutboundFederation) scan(scanUser string) {
+// scan reconciles pollers with the ap: follower graph of the native users that
+// are online. Users whose follower list could not be read, or who are offline,
+// are left untouched (never stopped on a transient error).
+func (o *OutboundFederation) scan() {
+	users := warp.NativeUsers(o.req)
+	if len(users) == 0 {
+		warp.NetLog(o.network).Warnf("outbound: scan: no member node named its owner")
+		return
+	}
 	followers := nodeFollowerStore{req: o.req, resolver: o.g}
-	limit := warp.ScanPageSize
-	var cursor string
-	for range warp.ScanMaxPages {
-		ev := warp.GetAllUsersEvent{UserId: scanUser, Limit: &limit}
-		if cursor != "" {
-			ev.Cursor = &cursor
+	for _, user := range users {
+		urls, ferr := followers.List(user)
+		if ferr != nil {
+			continue
 		}
-		bt, err := o.req.Request(warp.RouteGetUsers, ev)
-		if err != nil {
-			warp.NetLog(o.network).Warnf("outbound: scan users: %v", err)
-			return
+		if len(urls) > 0 {
+			delete(o.emptyScans, user)
+			o.Start(user)
+			continue
 		}
-		var resp warp.UsersResponse
-		if uerr := json.Unmarshal(bt, &resp); uerr != nil {
-			warp.NetLog(o.network).Warnf("outbound: scan users: bad response: %v", uerr)
-			return
+		// An empty read is not authoritative: a user-scoped route falls back
+		// to a broadcast when the owner node is unreachable, and a non-owner
+		// node answers with an empty follower list. Stopping on that kills
+		// federation every time the owner node blips (a restart), and posts
+		// made while stopped are seeded as already-published when it
+		// resumes — silently never federated. A real unfollow keeps reading
+		// empty, so require it twice.
+		o.emptyScans[user]++
+		if o.emptyScans[user] >= emptyScansToStop {
+			o.stop(user)
 		}
-		for _, u := range resp.Users {
-			if warp.IsBridgedNetwork(u.Network) { // bridged account, lives in its own network already
-				continue
-			}
-			urls, ferr := followers.List(u.Id)
-			if ferr != nil {
-				continue
-			}
-			if len(urls) > 0 {
-				delete(o.emptyScans, u.Id)
-				o.Start(u.Id)
-				continue
-			}
-			// An empty read is not authoritative: a user-scoped route falls back
-			// to a broadcast when the owner node is unreachable, and a non-owner
-			// node answers with an empty follower list. Stopping on that kills
-			// federation every time the owner node blips (a restart), and posts
-			// made while stopped are seeded as already-published when it
-			// resumes — silently never federated. A real unfollow keeps reading
-			// empty, so require it twice.
-			o.emptyScans[u.Id]++
-			if o.emptyScans[u.Id] >= emptyScansToStop {
-				o.stop(u.Id)
-			}
-		}
-		if len(resp.Users) == 0 || resp.Cursor == "" || resp.Cursor == cursor {
-			return
-		}
-		cursor = resp.Cursor
 	}
 }

@@ -40,11 +40,13 @@ import (
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 )
 
-// fakeFeed serves a user's timeline page, swappable between polls.
+// fakeFeed serves a user's timeline page, swappable between polls, and names
+// the member nodes' owners.
 type fakeFeed struct {
-	mu    sync.Mutex
-	page  []warp.Tweet
-	users []warp.User
+	mu        sync.Mutex
+	page      []warp.Tweet
+	owners    []string
+	broadcast int
 }
 
 func (f *fakeFeed) set(ts ...warp.Tweet) {
@@ -56,13 +58,20 @@ func (f *fakeFeed) set(ts ...warp.Tweet) {
 func (f *fakeFeed) Request(string, any) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return json.Marshal(warp.UsersResponse{Users: f.users})
+	f.broadcast++
+	return json.Marshal(warp.UsersResponse{})
 }
 
-func (f *fakeFeed) setUsers(us ...warp.User) {
+func (f *fakeFeed) MemberOwners() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.users = us
+	return f.owners
+}
+
+func (f *fakeFeed) setOwners(owners ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.owners = owners
 }
 
 func (f *fakeFeed) RequestUser(userID, _ string, _ any) ([]byte, error) {
@@ -160,14 +169,20 @@ func TestNostrPostPollerPublishesPostsEditsAndDeletes(t *testing.T) {
 
 func TestNostrOutboundStartsConsentingUsersOnce(t *testing.T) {
 	fx := newPublishFixture(t)
-	feed := &fakeFeed{users: []warp.User{{Id: aliceULID}, locked(carolULID), {Id: "bob@mastodon.social", Network: warp.MastodonNetwork}}}
+	feed := &fakeFeed{owners: []string{aliceULID, carolULID}}
 	o := newOutbound(testCtx(t), feed, fx.pub)
-	o.scan(warp.DefaultOwnerHandle)
-	o.scan(warp.DefaultOwnerHandle)
+	for range 2 {
+		if !o.scan() {
+			t.Fatal("a scan that read owners must report the network reachable")
+		}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.started) != 1 || !o.started[aliceULID] {
 		t.Fatalf("started = %v, want only the consenting user", o.started)
+	}
+	if feed.broadcast != 0 {
+		t.Fatalf("broadcasts = %d, want the users read from the member nodes' owners only", feed.broadcast)
 	}
 }
 
@@ -188,10 +203,10 @@ func TestNostrOutboundRetriesAnUnreachableNetworkSoon(t *testing.T) {
 	feed := &fakeFeed{}
 	o := newOutbound(testCtx(t), feed, fx.pub)
 	o.retry = 10 * time.Millisecond
-	go o.RunScanner(warp.DefaultOwnerHandle)
+	go o.RunScanner()
 
 	time.Sleep(30 * time.Millisecond)
-	feed.setUsers(warp.User{Id: aliceULID})
+	feed.setOwners(aliceULID)
 	nostrtest.WaitFor(t, "a scan soon after the network answers", startedUser{o, aliceULID}.ok)
 }
 
