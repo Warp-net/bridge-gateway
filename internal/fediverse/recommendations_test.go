@@ -6,6 +6,7 @@ package fediverse
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
@@ -98,5 +99,40 @@ func TestWhoToFollowDirectoryFailureAndLimits(t *testing.T) {
 	resp, err := b.GetWhoToFollow(context.Background(), warp.GetAllUsersEvent{})
 	if err != nil || len(resp.Users) != 0 || resp.Cursor != "end" || f.HitCount("/api/v1/directory") != 1 {
 		t.Fatalf("disabled = %+v, err=%v", resp, err)
+	}
+}
+
+func TestThreadsWhoToFollowFromTheMirror(t *testing.T) {
+	b, _, mirror := newBridgeFixture(t)
+	t.Setenv("GATEWAY_AP_MIRROR", mirror.Host())
+	saved := threadsSuggestions
+	t.Cleanup(func() { threadsSuggestions = saved })
+	threadsSuggestions = []string{"zuck@threads.net", "ghost@threads.net", "mosseri@threads.net"}
+	mirror.On("/api/v1/accounts/lookup", func(w http.ResponseWriter, r *http.Request) {
+		acct := r.URL.Query().Get("acct")
+		if acct == "ghost@threads.net" {
+			http.NotFound(w, r)
+			return
+		}
+		name, _, _ := strings.Cut(acct, "@")
+		writeJSON(w, "application/json", map[string]any{"id": name, "acct": acct, "username": name, "display_name": name})
+	})
+	users := b.ThreadsWhoToFollow(context.Background())
+	if len(users) != 2 || users[0].Id != "zuck@threads.net" || users[1].Id != "mosseri@threads.net" {
+		t.Fatalf("users = %+v, want the mirrored accounts in list order", users)
+	}
+	if users[0].Network != warp.ThreadsNetwork || users[0].NodeId != b.nodeID {
+		t.Fatalf("user = %+v", users[0])
+	}
+	hits := mirror.HitCount("/api/v1/accounts/lookup")
+	if again := b.ThreadsWhoToFollow(context.Background()); len(again) != 2 || mirror.HitCount("/api/v1/accounts/lookup") != hits {
+		t.Fatalf("cache: users=%d, hits %d -> %d", len(again), hits, mirror.HitCount("/api/v1/accounts/lookup"))
+	}
+}
+
+func TestThreadsWhoToFollowWithoutAMirror(t *testing.T) {
+	b, _, _ := newBridgeFixture(t)
+	if users := b.ThreadsWhoToFollow(context.Background()); len(users) != 0 {
+		t.Fatalf("users = %+v, want none without a mirror", users)
 	}
 }
