@@ -70,10 +70,10 @@ func newOutbound(ctx context.Context, req warp.Requester, pub *Publisher) *nostr
 	return &nostrOutbound{ctx: ctx, req: req, pub: pub, retry: nostrScanRetry, started: map[string]bool{}}
 }
 
-func (o *nostrOutbound) RunScanner(scanUser string) {
+func (o *nostrOutbound) RunScanner() {
 	for {
 		wait := nostrOutboundScanInterval
-		if !o.scan(scanUser) {
+		if !o.scan() {
 			wait = o.retry // the network is not reachable yet
 		}
 		select {
@@ -87,11 +87,11 @@ func (o *nostrOutbound) RunScanner(scanUser string) {
 // scan starts a poller for every consenting user; consent cannot be revoked,
 // so a poller is never stopped (it skips while an account is locked).
 // scan reports whether the network listed any user at all.
-func (o *nostrOutbound) scan(scanUser string) bool {
-	users := warp.NativeUsers(o.req, scanUser)
-	for _, u := range users {
-		if o.pub.consents(u.Id) {
-			o.start(u.Id)
+func (o *nostrOutbound) scan() bool {
+	users := warp.NativeUsers(o.req)
+	for _, user := range users {
+		if o.pub.consents(user) {
+			o.start(user)
 		}
 	}
 	return len(users) > 0

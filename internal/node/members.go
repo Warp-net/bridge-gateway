@@ -29,13 +29,18 @@ package node
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"sync"
 	"time"
 
+	"github.com/Warp-net/bridge-gateway/internal/warp"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 const (
 	maxMemberCandidates = 64
+	maxInfoInflight     = 8
 	findPeerTimeout     = 15 * time.Second
 	foundAddrsTTL       = time.Hour
 )
@@ -120,4 +125,72 @@ func (n *Node) streamToMember(ctx context.Context, p peer.ID, route string, payl
 		cancel()
 	}
 	return sendStream(ctx, n.host, p, n.privKey, route, payload)
+}
+
+// MemberOwners asks every member node in reach who runs it. A Warpnet node is
+// run by one user, so the owners are the network's native users that are
+// online. Each answer also pins the owner's node for user-scoped routes.
+func (n *Node) MemberOwners() []string {
+	type answer struct {
+		owner string
+		peer  peer.ID
+	}
+	peers := n.ownerCandidates()
+	answers := make(chan answer, len(peers))
+	sem := make(chan struct{}, maxInfoInflight)
+	var wg sync.WaitGroup
+	for _, p := range peers {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			if owner, ok := n.memberOwner(p); ok {
+				answers <- answer{owner: owner, peer: p}
+			}
+		}()
+	}
+	wg.Wait()
+	close(answers)
+
+	owners := make([]string, 0, len(peers))
+	for a := range answers {
+		if slices.Contains(owners, a.owner) {
+			continue
+		}
+		n.owners.Add(a.owner, a.peer)
+		owners = append(owners, a.owner)
+	}
+	slices.Sort(owners)
+	return owners
+}
+
+// ownerCandidates adds the connected peers to the member candidates: a NATed
+// member that calls the gateway is connected but not in the DHT routing table.
+func (n *Node) ownerCandidates() []peer.ID {
+	candidates := n.memberCandidates(warp.RouteGetInfo)
+	for _, p := range n.host.Network().Peers() {
+		if _, isRelay := n.relays[p]; isRelay || p == n.host.ID() || slices.Contains(candidates, p) {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	return candidates
+}
+
+// memberOwner reads p's owner from its node info. Another gateway's owner is a
+// bridged handle, not a Warpnet user, and is skipped.
+func (n *Node) memberOwner(p peer.ID) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), perPeerTimeout)
+	defer cancel()
+	bt, err := n.stream(ctx, p, warp.RouteGetInfo, struct{}{})
+	if err != nil || warp.NodeResponseError(bt) != nil {
+		return "", false
+	}
+	var info struct {
+		OwnerId string `json:"owner_id"`
+	}
+	if json.Unmarshal(bt, &info) != nil || info.OwnerId == "" || warp.IsBridgedUserID(info.OwnerId) {
+		return "", false
+	}
+	return info.OwnerId, true
 }

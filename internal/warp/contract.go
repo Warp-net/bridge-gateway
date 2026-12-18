@@ -151,36 +151,21 @@ func IsBridgedNetwork(network string) bool {
 // NostrNetwork tags users and posts bridged in from Nostr.
 const NostrNetwork = "nostr"
 
-// NativeUsers pages through the Warpnet users a network knows, skipping
-// accounts bridged in from elsewhere.
-func NativeUsers(req Requester, scanUser string) []User {
-	limit := ScanPageSize
-	var cursor string
-	var out []User
-	for range ScanMaxPages {
-		ev := GetAllUsersEvent{UserId: scanUser, Limit: &limit}
-		if cursor != "" {
-			ev.Cursor = &cursor
-		}
-		bt, err := req.Request(RouteGetUsers, ev)
-		if err != nil {
-			return out
-		}
-		var resp UsersResponse
-		if json.Unmarshal(bt, &resp) != nil {
-			return out
-		}
-		for _, u := range resp.Users {
-			if !IsBridgedNetwork(u.Network) && !IsBridgedUserID(u.Id) {
-				out = append(out, u)
-			}
-		}
-		if len(resp.Users) == 0 || resp.Cursor == "" || resp.Cursor == cursor {
-			return out
-		}
-		cursor = resp.Cursor
+// OwnerLister is implemented by a requester that can ask the member nodes it
+// reaches who runs them.
+type OwnerLister interface {
+	MemberOwners() []string
+}
+
+// NativeUsers lists the network's native users that are online: the owners of
+// the member nodes req reaches. Paging /public/get/users instead made each node
+// pull the gateway's who-to-follow into its own user store, burying its native
+// users past any scan. A requester that cannot ask the members lists nobody.
+func NativeUsers(req Requester) []string {
+	if l, ok := req.(OwnerLister); ok {
+		return l.MemberOwners()
 	}
-	return out
+	return nil
 }
 
 const DefaultNetwork = "warpnet"
@@ -194,11 +179,6 @@ func IsRateLimited(bt []byte) bool {
 	}
 	return resp.Code == event.RateLimitErrorCode
 }
-
-const (
-	ScanPageSize = uint64(100)
-	ScanMaxPages = 100
-)
 
 // FetchTweets reads the newest page of owner's tweets from their node; nil
 // when it cannot be read.

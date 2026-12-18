@@ -6,6 +6,7 @@ package fediverse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -65,14 +66,27 @@ func TestDeliverFollow(t *testing.T) {
 	})
 }
 
-// scanFeeder serves paged user listings plus a per-user follower list.
+// scanFeeder names the member nodes' owners and serves a follower list per
+// user. It counts user listings: the scan must never send one.
 type scanFeeder struct {
 	mu        sync.Mutex
-	userPages [][]byte
-	call      int
-	cursors   []string
+	owners    []string
+	listings  int
 	followers map[string][]byte
+	failing   map[string]bool
 	fallback  []byte
+}
+
+func (s *scanFeeder) MemberOwners() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.owners
+}
+
+func (s *scanFeeder) setOwners(owners ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owners = owners
 }
 
 func (s *scanFeeder) Request(route string, payload any) ([]byte, error) {
@@ -80,21 +94,13 @@ func (s *scanFeeder) Request(route string, payload any) ([]byte, error) {
 	defer s.mu.Unlock()
 	switch route {
 	case warp.RouteGetUsers:
-		if ev, ok := payload.(warp.GetAllUsersEvent); ok {
-			c := ""
-			if ev.Cursor != nil {
-				c = *ev.Cursor
-			}
-			s.cursors = append(s.cursors, c)
-		}
-		i := s.call
-		s.call++
-		if i >= len(s.userPages) {
-			return s.userPages[len(s.userPages)-1], nil
-		}
-		return s.userPages[i], nil
+		s.listings++
+		return []byte(`{"users":[]}`), nil
 	case warp.RouteGetFollowers:
 		if ev, ok := payload.(warp.GetFollowersEvent); ok {
+			if s.failing[string(ev.UserId)] {
+				return nil, errors.New("owner node down")
+			}
 			if bt, has := s.followers[string(ev.UserId)]; has {
 				return bt, nil
 			}
@@ -117,60 +123,88 @@ func mustJSON(t *testing.T, v any) []byte {
 	return bt
 }
 
-func TestScanPagesAndSkipsBridgedUsers(t *testing.T) {
+func newScanFeeder(t *testing.T, owners ...string) *scanFeeder {
+	return &scanFeeder{
+		owners:    owners,
+		followers: map[string][]byte{},
+		failing:   map[string]bool{},
+		fallback:  mustJSON(t, warp.FollowersResponse{}),
+	}
+}
+
+func withFediverseFollower(t *testing.T) []byte {
+	return mustJSON(t, warp.FollowersResponse{Followers: []string{"bob@mastodon.social"}})
+}
+
+func TestScanFederatesOwnersWithAFediverseFollower(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	withFollower := mustJSON(t, warp.FollowersResponse{
-		Followers: []string{"bob@mastodon.social"},
-	})
-	empty := mustJSON(t, warp.FollowersResponse{})
-
-	feeder := &scanFeeder{
-		userPages: [][]byte{
-			mustJSON(t, warp.UsersResponse{
-				Users:  []warp.User{{Id: "alice"}, {Id: "bridged@m.example", Network: warp.MastodonNetwork}},
-				Cursor: "p2",
-			}),
-			mustJSON(t, warp.UsersResponse{Users: []warp.User{{Id: "carol"}}}), // empty cursor ends the walk
-		},
-		followers: map[string][]byte{
-			"alice": withFollower,
-			"carol": withFollower,
-		},
-		fallback: empty,
-	}
+	feeder := newScanFeeder(t, "alice", "carol", "dave", "erin")
+	feeder.followers["alice"] = withFediverseFollower(t)
+	feeder.followers["carol"] = withFediverseFollower(t)
+	feeder.followers["erin"] = mustJSON(t, warp.FollowersResponse{Followers: []string{"01KZS1PJ7ZCYGZ1AGARA8B2G9N"}})
 
 	g := testGateway(t)
 	g.actorIDs = nil // force the resolver down the decode/webfinger path only
 	o := NewOutboundFederation(ctx, feeder, g)
-	o.scan("scanner")
+	o.scan()
 
 	if !o.federating("alice") || !o.federating("carol") {
-		t.Fatal("both pages' users with an ap: follower must be federated")
+		t.Fatal("every owner with a Fediverse follower must be federated")
 	}
-	// A bridged account already lives in Mastodon; federating it would loop.
-	if o.federating("bridged@m.example") {
-		t.Fatal("a bridged account must never be federated back")
+	if o.federating("dave") {
+		t.Fatal("an owner without followers has nobody to federate to")
 	}
-	if len(feeder.cursors) != 2 || feeder.cursors[0] != "" || feeder.cursors[1] != "p2" {
-		t.Fatalf("cursors = %v, want the second page requested with p2", feeder.cursors)
+	if o.federating("erin") {
+		t.Fatal("a Warpnet follower is not a Fediverse one")
 	}
 }
 
-func TestScanStopsOnARepeatedCursor(t *testing.T) {
+// TestScanDoesNotListUsers guards the self-loop: a /public/get/users listing
+// under the gateway's own handle made the node page the gateway's who-to-follow
+// back into its user store, so its native users drowned under thousands of
+// Mastodon accounts and the scan never reached them.
+func TestScanDoesNotListUsers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	feeder := &scanFeeder{
-		userPages: [][]byte{mustJSON(t, warp.UsersResponse{Users: []warp.User{{Id: "alice"}}, Cursor: "same"})},
-		fallback:  mustJSON(t, warp.FollowersResponse{}),
-	}
+	feeder := newScanFeeder(t, "alice")
+	feeder.followers["alice"] = withFediverseFollower(t)
 	o := NewOutboundFederation(ctx, feeder, testGateway(t))
-	o.scan("scanner")
+	o.scan()
+	o.scan()
 
-	if feeder.call > 3 {
-		t.Fatalf("user pages fetched %d times, want the walk to stop on the repeated cursor", feeder.call)
+	if feeder.listings != 0 {
+		t.Fatalf("user listings = %d, want the users read from the member nodes' owners only", feeder.listings)
+	}
+	if !o.federating("alice") {
+		t.Fatal("the owner must still be federated")
+	}
+}
+
+// An owner whose node is offline is simply not named; that is not an unfollow.
+func TestScanKeepsFederatingAnOfflineOwner(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	feeder := newScanFeeder(t, "alice")
+	feeder.followers["alice"] = withFediverseFollower(t)
+	o := NewOutboundFederation(ctx, feeder, testGateway(t))
+	o.scan()
+
+	feeder.setOwners("carol")
+	for range emptyScansToStop + 1 {
+		o.scan()
+	}
+	if !o.federating("alice") {
+		t.Fatal("an owner missing from the scan must keep federating")
+	}
+
+	feeder.setOwners()
+	o.scan()
+	if !o.federating("alice") {
+		t.Fatal("a scan that reached no member node must change nothing")
 	}
 }
 
@@ -178,28 +212,43 @@ func TestScanSurvivesBadResponses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	t.Run("a transport error ends the scan quietly", func(t *testing.T) {
+	t.Run("a requester that cannot name owners scans nobody", func(t *testing.T) {
 		o := NewOutboundFederation(ctx, errRequester{err: context.DeadlineExceeded}, testGateway(t))
-		o.scan("scanner") // must not panic
+		o.scan() // must not panic
 		if o.federating("alice") {
 			t.Fatal("nothing should have started")
 		}
 	})
 
-	t.Run("a malformed listing ends the scan quietly", func(t *testing.T) {
-		o := NewOutboundFederation(ctx, rawRequester{body: []byte("not json")}, testGateway(t))
-		o.scan("scanner")
+	t.Run("an unreadable follower list leaves the owner untouched", func(t *testing.T) {
+		feeder := newScanFeeder(t, "alice", "carol")
+		feeder.followers["alice"] = withFediverseFollower(t)
+		feeder.followers["carol"] = withFediverseFollower(t)
+		o := NewOutboundFederation(ctx, feeder, testGateway(t))
+		o.scan()
+
+		feeder.failing["alice"] = true
+		feeder.followers["carol"] = []byte("not json")
+		for range emptyScansToStop + 1 {
+			o.scan()
+		}
+		if !o.federating("alice") || !o.federating("carol") {
+			t.Fatal("a failed follower read must never stop federation")
+		}
 	})
 
-	t.Run("an empty user page ends the walk", func(t *testing.T) {
-		feeder := &scanFeeder{
-			userPages: [][]byte{mustJSON(t, warp.UsersResponse{Cursor: "next"})},
-			fallback:  mustJSON(t, warp.FollowersResponse{}),
-		}
+	t.Run("a node error envelope leaves the owner untouched", func(t *testing.T) {
+		feeder := newScanFeeder(t, "alice")
+		feeder.followers["alice"] = withFediverseFollower(t)
 		o := NewOutboundFederation(ctx, feeder, testGateway(t))
-		o.scan("scanner")
-		if feeder.call != 1 {
-			t.Fatalf("pages fetched = %d, want the walk to stop on an empty page", feeder.call)
+		o.scan()
+
+		feeder.followers["alice"] = []byte(`{"code":5001,"message":"middleware: too many requests for this route"}`)
+		for range emptyScansToStop + 1 {
+			o.scan()
+		}
+		if !o.federating("alice") {
+			t.Fatal("a rate-limited read is not an unfollow")
 		}
 	})
 }
@@ -208,17 +257,12 @@ func TestScanSurvivesBadResponses(t *testing.T) {
 // when the app context is cancelled.
 func TestRunScannerScansThenStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	feeder := &scanFeeder{
-		userPages: [][]byte{mustJSON(t, warp.UsersResponse{Users: []warp.User{{Id: "alice"}}})},
-		followers: map[string][]byte{"alice": mustJSON(t, warp.FollowersResponse{
-			Followers: []string{"bob@mastodon.social"},
-		})},
-		fallback: mustJSON(t, warp.FollowersResponse{}),
-	}
+	feeder := newScanFeeder(t, "alice")
+	feeder.followers["alice"] = withFediverseFollower(t)
 	o := NewOutboundFederation(ctx, feeder, testGateway(t))
 
 	done := make(chan struct{})
-	go func() { defer close(done); o.RunScanner("scanner") }()
+	go func() { defer close(done); o.RunScanner() }()
 
 	waitFor(t, "the first scan to federate alice", func() bool { return o.federating("alice") })
 	cancel()

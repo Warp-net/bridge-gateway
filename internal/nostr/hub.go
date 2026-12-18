@@ -120,19 +120,19 @@ func (h *Hub) NIP05Handler() http.Handler {
 }
 
 // Run feeds followed Nostr authors to Warpnet and publishes consenting users'
-// own posts. scanUser pages through every network's users.
-func (h *Hub) Run(ctx context.Context, scanUser string) {
+// own posts, for the owners of every network's member nodes.
+func (h *Hub) Run(ctx context.Context) {
 	go h.live.Run(ctx)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, network := range h.networks {
-		go h.live.RunScanner(ctx, network.node, scanUser)
+		go h.live.RunScanner(ctx, network.node)
 		if network.pub != nil {
 			in := newInbound(network.node, network.pub)
 			go in.Run(ctx)
 			out := newOutbound(ctx, network.node, network.pub)
 			out.inbound = in
-			go out.RunScanner(scanUser)
+			go out.RunScanner()
 		}
 	}
 }
