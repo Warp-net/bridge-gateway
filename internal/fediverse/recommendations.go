@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
@@ -19,7 +20,69 @@ const (
 	directoryLimit        = uint64(80)
 	directoryTimeout      = 5 * time.Second
 	directoryCursorPrefix = "directory:"
+	threadsCacheKey       = "threads"
 )
+
+// threadsSuggestions are Threads accounts with fediverse sharing on, the most
+// followed first. Threads serves no directory and no follow graph, so nothing
+// else ever discovers one.
+var threadsSuggestions = []string{
+	"engineer_of_your_ass@threads.net",
+	"barackobama@threads.net",
+	"threads@threads.net",
+	"zuck@threads.net",
+	"mkbhd@threads.net",
+	"ted@threads.net",
+	"theonion@threads.net",
+	"hankgreen@threads.net",
+	"mosseri@threads.net",
+	"techcrunch@threads.net",
+	"karaswisher@threads.net",
+	"yannlecun@threads.net",
+	"9to5mac@threads.net",
+	"joannastern@threads.net",
+	"medium@threads.net",
+	"alexheath@threads.net",
+	"mattnavarra@threads.net",
+	"boztank@threads.net",
+	"buffer@threads.net",
+	"flipboard@threads.net",
+	"metaopensource@threads.net",
+}
+
+// ThreadsWhoToFollow suggests the Threads accounts the mirror knows: it is the
+// only source of their posts, so one it does not know would show empty.
+func (b *MastodonBridge) ThreadsWhoToFollow(ctx context.Context) []warp.User {
+	if cached, ok := b.recommendations.Get(threadsCacheKey); ok {
+		return cached.Users
+	}
+	ctx, cancel := context.WithTimeout(ctx, directoryTimeout)
+	defer cancel()
+	found := make([]warp.User, len(threadsSuggestions))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, handle := range threadsSuggestions {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			if u, ok := b.mirrorUser(ctx, handle); ok {
+				found[i] = u
+			}
+		}()
+	}
+	wg.Wait()
+	users := make([]warp.User, 0, len(found))
+	for _, u := range found {
+		if u.Id != "" {
+			users = append(users, u)
+		}
+	}
+	if len(users) > 0 {
+		b.recommendations.Add(threadsCacheKey, warp.UsersResponse{Users: users})
+	}
+	return users
+}
 
 // GetWhoToFollow supplies public discovery candidates, without an OAuth account.
 func (b *MastodonBridge) GetWhoToFollow(ctx context.Context, ev warp.GetAllUsersEvent) (warp.UsersResponse, error) {

@@ -43,6 +43,7 @@ type UserFetcher interface {
 type MastodonUserFetcher interface {
 	UserFetcher
 	GetWhoToFollow(ctx context.Context, ev warp.GetAllUsersEvent) (warp.UsersResponse, error)
+	ThreadsWhoToFollow(ctx context.Context) []warp.User
 }
 
 type NostrUserFetcher interface {
@@ -102,7 +103,8 @@ func StreamGetWhoToFollowHandler(mastodonBridge MastodonUserFetcher, nostrBridge
 	}
 }
 
-// getWhoToFollow puts the Nostr suggestions in front of the first Mastodon page.
+// getWhoToFollow puts the Nostr and Threads suggestions in front of the first
+// Mastodon page.
 func getWhoToFollow(
 	ctx context.Context,
 	mastodonBridge MastodonUserFetcher,
@@ -113,6 +115,7 @@ func getWhoToFollow(
 	if ev.Cursor != nil && *ev.Cursor != "" {
 		return resp, err
 	}
-	resp.Users = append(nostrBridge.WhoToFollow(ctx), resp.Users...)
+	suggested := append(nostrBridge.WhoToFollow(ctx), mastodonBridge.ThreadsWhoToFollow(ctx)...)
+	resp.Users = append(suggested, resp.Users...)
 	return resp, nil
 }
