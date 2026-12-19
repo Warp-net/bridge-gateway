@@ -169,10 +169,6 @@ func (g *Gateway) handleInboundActivity(ctx context.Context, w http.ResponseWrit
 	}
 }
 
-// handleDelete is a stub. The gateway can't delete on the owner's node (deletion
-// is the owner-only PRIVATE_DELETE_TWEET route), so it acknowledges the activity
-// — stopping peer retries — and logs the target so it can be removed manually
-// through direct node access.
 // acceptFollow resolves the follower's inbox and delivers a signed Accept.
 func (g *Gateway) acceptFollow(localUser, remoteActorURL string, follow map[string]any) {
 	if remoteActorURL == "" {
