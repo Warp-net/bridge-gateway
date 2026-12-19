@@ -29,6 +29,8 @@ package nostr
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,6 +49,7 @@ type fakeFeed struct {
 	page      []warp.Tweet
 	owners    []string
 	broadcast int
+	down      bool
 }
 
 func (f *fakeFeed) set(ts ...warp.Tweet) {
@@ -74,9 +77,18 @@ func (f *fakeFeed) setOwners(owners ...string) {
 	f.owners = owners
 }
 
+func (f *fakeFeed) setDown(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = down
+}
+
 func (f *fakeFeed) RequestUser(userID, _ string, _ any) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		return nil, errors.New("node is offline")
+	}
 	return json.Marshal(warp.TweetsResponse{UserId: userID, Tweets: f.page})
 }
 
@@ -244,3 +256,105 @@ func nostrJSONName(t *testing.T, base, name string) (int, map[string]string) {
 type publisherList []*Publisher
 
 func (l publisherList) all() []*Publisher { return l }
+
+// history is n of alice's posts an hour apart, newest first.
+func history(n int) []warp.Tweet {
+	start := time.Now().Add(-time.Duration(n+1) * time.Hour)
+	out := make([]warp.Tweet, n)
+	for i := range n {
+		out[n-1-i] = post(fmt.Sprintf("01OLD%02d", i), fmt.Sprintf("old %d", i), start.Add(time.Duration(i)*time.Hour))
+	}
+	return out
+}
+
+// Deleting the newest post moved a months-old one into the page; published
+// as new, it sat at the top of the user's Nostr feed.
+func TestNostrPostPollerSkipsAPostThatScrolledIntoThePage(t *testing.T) {
+	fx := newPublishFixture(t)
+	alice := fx.pk(t, aliceULID)
+	posts := history(21)
+	feed := &fakeFeed{}
+	feed.set(posts[:20]...)
+	p := newNostrPostPoller(feed, fx.pub, aliceULID)
+	p.seed()
+
+	feed.set(posts[1:21]...) // the newest deleted, the 21st moves in
+	p.poll()
+	if notes := fx.relay.Published(alice, KindNote); len(notes) != 0 {
+		t.Fatalf("notes = %v, an old post published as new", notes)
+	}
+
+	fresh := post("01FRESH", "fresh", time.Now())
+	feed.set(append([]warp.Tweet{fresh}, posts[1:20]...)...)
+	p.poll()
+	if notes := fx.relay.Published(alice, KindNote); len(notes) != 1 || notes[0].Content != "fresh" {
+		t.Fatalf("notes = %v, want the fresh post", notes)
+	}
+}
+
+// When the startup read fails the feed is unseen; the first good read must
+// seed it, not publish the whole page.
+func TestNostrPostPollerSeedsOnTheFirstGoodReadAfterAFailedStart(t *testing.T) {
+	fx := newPublishFixture(t)
+	alice := fx.pk(t, aliceULID)
+	feed := &fakeFeed{}
+	feed.set(history(20)...)
+	feed.setDown(true)
+	p := newNostrPostPoller(feed, fx.pub, aliceULID)
+	p.seed()
+	p.poll()
+	if len(fx.relay.Published(alice, KindProfile)) != 1 {
+		t.Fatal("the profile goes out though the feed is unread")
+	}
+
+	feed.setDown(false)
+	p.poll()
+	if notes := fx.relay.Published(alice, KindNote); len(notes) != 0 {
+		t.Fatalf("notes = %d, history replayed", len(notes))
+	}
+	feed.set(append([]warp.Tweet{post("01FRESH", "fresh", time.Now())}, history(20)...)...)
+	p.poll()
+	if notes := fx.relay.Published(alice, KindNote); len(notes) != 1 || notes[0].Content != "fresh" {
+		t.Fatalf("notes = %v, want the fresh post alone", notes)
+	}
+}
+
+// A note is dated by its post, so clients order it among the user's posts by
+// when it was written rather than when the gateway noticed it.
+func TestNostrNoteIsDatedByItsPost(t *testing.T) {
+	fx := newPublishFixture(t)
+	alice := fx.pk(t, aliceULID)
+	written := time.Now().Add(-90 * time.Minute).Truncate(time.Second)
+	fx.pub.PublishPost(aliceULID, post("01DATED", "dated", written))
+	notes := fx.relay.Published(alice, KindNote)
+	if len(notes) != 1 || int64(notes[0].CreatedAt) != written.Unix() {
+		t.Fatalf("notes = %v, want created_at %d", notes, written.Unix())
+	}
+}
+
+func TestPostTime(t *testing.T) {
+	now := time.Now()
+	written, edited, ahead := now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(time.Hour)
+	at := func(created time.Time, updated *time.Time) int64 {
+		return postTime(warp.Tweet{CreatedAt: created, UpdatedAt: updated})
+	}
+	near := func(got int64) bool { return got >= now.Unix()-1 && got <= time.Now().Unix()+1 }
+	if got := at(written, nil); got != written.Unix() {
+		t.Fatalf("written: %d", got)
+	}
+	if got := at(written, &edited); got != edited.Unix() {
+		t.Fatalf("edited: %d, want the edit time", got)
+	}
+	if got := at(written, &written); got != written.Unix() {
+		t.Fatalf("an unedited UpdatedAt: %d", got)
+	}
+	if got := at(ahead, nil); !near(got) {
+		t.Fatalf("a node clock ahead: %d, want now", got)
+	}
+	if got := at(written, &ahead); !near(got) {
+		t.Fatalf("an edit ahead: %d, want now", got)
+	}
+	if got := at(time.Time{}, nil); !near(got) {
+		t.Fatalf("no time: %d, want now", got)
+	}
+}

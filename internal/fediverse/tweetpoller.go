@@ -57,6 +57,9 @@ type tweetPoller struct {
 	interval time.Duration
 	seen     *expirable.LRU[string, struct{}]
 	publish  func(ctx context.Context, owner string, t warp.Tweet)
+	// last is the page read before; unseeded marks a startup read that failed.
+	last     []warp.Tweet
+	unseeded bool
 }
 
 func newTweetPoller(req warp.Requester, owner string, publish func(context.Context, string, warp.Tweet)) *tweetPoller {
@@ -71,11 +74,7 @@ func newTweetPoller(req warp.Requester, owner string, publish func(context.Conte
 }
 
 func (p *tweetPoller) run(ctx context.Context) {
-	seed := p.fetch() // seed: don't replay history
-	for _, t := range seed {
-		p.seen.Add(t.Id, struct{}{})
-	}
-	warp.NetLog(p.network).Infof("poller: started for %s (seeded %d existing tweets)", p.owner, len(seed))
+	p.unseeded = !p.seed()
 	ticker := time.NewTicker(p.interval)
 	defer ticker.Stop()
 	for {
@@ -88,8 +87,31 @@ func (p *tweetPoller) run(ctx context.Context) {
 	}
 }
 
+// seed marks the feed as seen so a restart doesn't replay history. A failed
+// read seeds nothing, and the next good one seeds instead of publishing.
+func (p *tweetPoller) seed() bool {
+	tweets, ok := p.fetch()
+	if !ok {
+		warp.NetLog(p.network).Warnf("poller: started for %s, feed unread: seeding on the next poll", p.owner)
+		return false
+	}
+	for _, t := range tweets {
+		p.seen.Add(t.Id, struct{}{})
+	}
+	p.last = tweets
+	warp.NetLog(p.network).Infof("poller: started for %s (seeded %d existing tweets)", p.owner, len(tweets))
+	return true
+}
+
 func (p *tweetPoller) poll(ctx context.Context) {
-	tweets := p.fetch()
+	if p.unseeded {
+		p.unseeded = !p.seed()
+		return
+	}
+	tweets, ok := p.fetch()
+	if !ok {
+		return
+	}
 	newCount, pubCount := 0, 0
 	for _, t := range tweets {
 		if p.seen.Contains(t.Id) {
@@ -97,15 +119,19 @@ func (p *tweetPoller) poll(ctx context.Context) {
 			continue
 		}
 		p.seen.Add(t.Id, struct{}{})
+		if warp.ScrolledIn(p.last, t) {
+			continue
+		}
 		newCount++
 		if warp.PublishableTweet(t, p.owner) {
 			pubCount++
 			p.publish(ctx, p.owner, t)
 		}
 	}
+	p.last = tweets
 	warp.NetLog(p.network).Infof("poller: %s: fetched %d, new %d, publishable %d", p.owner, len(tweets), newCount, pubCount)
 }
 
-func (p *tweetPoller) fetch() []warp.Tweet {
+func (p *tweetPoller) fetch() ([]warp.Tweet, bool) {
 	return warp.FetchTweets(p.req, p.owner)
 }

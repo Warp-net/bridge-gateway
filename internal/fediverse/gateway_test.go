@@ -545,7 +545,8 @@ func TestTweetPollerSeedAndDedup(t *testing.T) {
 	})
 
 	// seed marks existing tweets as seen (no history replay)
-	for _, tw := range p.fetch() {
+	seed, _ := p.fetch()
+	for _, tw := range seed {
 		p.seen.Add(tw.Id, struct{}{})
 	}
 
