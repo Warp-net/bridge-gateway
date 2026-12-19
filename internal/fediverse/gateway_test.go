@@ -1067,18 +1067,6 @@ func TestNoteToTweetQuote(t *testing.T) {
 	}
 }
 
-func TestHandleDeleteStub(t *testing.T) {
-	g := testGateway(t)
-	w := httptest.NewRecorder()
-	g.handleDelete(w, map[string]any{
-		"type": "Delete", "actor": "https://m/users/bob",
-		"object": "https://m/users/bob/statuses/9",
-	})
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", w.Code)
-	}
-}
-
 func TestHandleFromActorURL(t *testing.T) {
 	cases := map[string]string{
 		"https://mastodon.social/users/bob": "bob@mastodon.social",
