@@ -215,6 +215,8 @@ func (in *nostrInbound) Run(ctx context.Context) {
 // onEvent applies an author's newest follow list to the watched users. The
 // same list arriving again is applied again: it reaches users added since and
 // retries a failed delivery, while a list already in effect changes nothing.
+// A list that changes something is first checked against the author's newest
+// one on the relays, since a relay may still hold an older version.
 func (in *nostrInbound) onEvent(ev nostrEvent) {
 	if ev.Kind != kindFollowList {
 		return
@@ -248,8 +250,14 @@ func (in *nostrInbound) onEvent(ev nostrEvent) {
 		}
 	}
 	in.mu.Unlock()
-	if len(follows)+len(unfollows) > 0 && in.bridgedAuthor(ev.PubKey) {
-		return
+	if len(follows)+len(unfollows) > 0 {
+		if in.bridgedAuthor(ev.PubKey) {
+			return
+		}
+		if newer, ok := in.newerList(ev); ok {
+			in.onEvent(newer)
+			return
+		}
 	}
 
 	keysChanged := false
@@ -286,6 +294,19 @@ func (in *nostrInbound) bridgedAuthor(pk string) bool {
 	defer cancel()
 	p, ok := in.pub.bridge.profile(ctx, pk)
 	return ok && droppedNostrEvent(p, in.pub.bridge.selfHost)
+}
+
+// newerList is the author's newest follow list on the relays when it is newer
+// than ev.
+func (in *nostrInbound) newerList(ev nostrEvent) (nostrEvent, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), nostrPublishTimeout)
+	defer cancel()
+	b := in.pub.bridge
+	evs := b.relays.fetch(ctx, b.authorRelays(ctx, ev.PubKey), nostrFilter{Kinds: []int{kindFollowList}, Authors: []string{ev.PubKey}, Limit: 1})
+	if len(evs) == 0 || evs[0].PubKey != ev.PubKey || evs[0].Kind != kindFollowList || evs[0].CreatedAt <= ev.CreatedAt {
+		return nostrEvent{}, false
+	}
+	return evs[0], true
 }
 
 func (in *nostrInbound) deliver(owner, follower string, undo bool) bool {
