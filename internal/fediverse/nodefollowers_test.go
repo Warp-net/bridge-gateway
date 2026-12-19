@@ -4,6 +4,7 @@
 package fediverse
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
 	"github.com/Warp-net/warpnet/event"
+	log "github.com/sirupsen/logrus"
 )
 
 func TestNodeResponseError(t *testing.T) {
@@ -189,6 +191,46 @@ func TestResolveActorIDRejectsMalformedHandles(t *testing.T) {
 	for _, in := range []string{"nohandle", "@", "@instance", "name@", ""} {
 		if _, err := g.resolveActorID(context.Background(), in); err == nil {
 			t.Fatalf("%q resolved, want an error", in)
+		}
+	}
+}
+
+// A Warpnet user's followers include Nostr accounts; they are reached over
+// Nostr, so the Fediverse list leaves them out without a warning on every scan.
+func TestNodeFollowerStoreListLeavesOutNostrFollowers(t *testing.T) {
+	g := testGateway(t)
+	g.foreignHandle = func(h string) bool { return strings.HasSuffix(h, "@nostr.com") }
+	npub := "npub1gkc4v34u0pwq6e9dnm5u9srdqa58gj3432gukum4eugk2ydghkjq2qum09@nostr.com"
+	legacy := encodeActorID("https://m.example/users/bob")
+	req := &pagedRequester{pages: [][]byte{page(t, "", npub, "01M3J6Y3V6YX180AP0PMZ6B3D4", legacy)}}
+
+	var buf bytes.Buffer
+	prevOut, prevLvl := log.StandardLogger().Out, log.GetLevel()
+	log.SetOutput(&buf)
+	log.SetLevel(log.InfoLevel)
+	defer func() { log.SetOutput(prevOut); log.SetLevel(prevLvl) }()
+
+	urls, err := nodeFollowerStore{req: req, resolver: g}.List("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(urls) != 1 || urls[0] != "https://m.example/users/bob" {
+		t.Fatalf("urls = %v, want only the Fediverse follower", urls)
+	}
+	if strings.Contains(buf.String(), "level=warning") {
+		t.Fatalf("listing warned:\n%s", buf.String())
+	}
+}
+
+func TestResolveActorIDNamesAForeignHandle(t *testing.T) {
+	g := testGateway(t)
+	g.foreignHandle = func(h string) bool { return strings.HasSuffix(h, "@nostr.com") }
+	if _, err := g.resolveActorID(context.Background(), "npub1abc@nostr.com"); !errors.Is(err, errForeignHandle) {
+		t.Fatalf("err = %v, want errForeignHandle", err)
+	}
+	for _, in := range []string{"nohandle", "name@"} {
+		if _, err := g.resolveActorID(context.Background(), in); err == nil || errors.Is(err, errForeignHandle) {
+			t.Fatalf("%q: err = %v, want a malformed-handle error", in, err)
 		}
 	}
 }

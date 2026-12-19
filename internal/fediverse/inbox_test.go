@@ -506,6 +506,54 @@ func TestHandleDeleteAcknowledges(t *testing.T) {
 	}
 }
 
+// A deleted account's server announces the deletion signed by a key that is
+// already gone (410), then knocks again with an RFC 9421 signature. Refusing
+// either makes it redeliver for days; the gateway acts on no Delete, so it
+// takes it unverified.
+func TestInboxTakesADeleteWhoseKeyIsGone(t *testing.T) {
+	fx := newInboxFixture(t)
+	fr := &syncRequester{}
+	fx.g.Requester = fr
+	gone := "https://m.example/users/deleted"
+	doc := map[string]any{"type": TypeDelete, "actor": gone, "object": gone}
+
+	cavage := fx.postAs(t, gone+"#main-key", doc)
+	rfc9421 := fx.postAs(t, gone+"#main-key", doc)
+	rfc9421.Header.Set("Signature-Input", `sig1=("@method" "@target-uri");keyid="`+gone+`#main-key"`)
+	rfc9421.Header.Set("Signature", "sig1=:AAAA:")
+	unsigned := fx.postAs(t, gone+"#main-key", doc)
+	unsigned.Header.Del("Signature")
+
+	for name, req := range map[string]*http.Request{"cavage": cavage, "rfc 9421": rfc9421, "unsigned": unsigned} {
+		w := httptest.NewRecorder()
+		fx.g.handleInbox(w, req, "")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("%s: status = %d, want 202", name, w.Code)
+		}
+	}
+	if fr.route() != "" {
+		t.Fatalf("route = %q, a Delete reached Warpnet", fr.route())
+	}
+}
+
+func TestInboxStillVerifiesEverythingButDelete(t *testing.T) {
+	fx := newInboxFixture(t)
+	fr := &syncRequester{}
+	fx.g.Requester = fr
+	for _, typ := range []string{TypeFollow, "Like", "Create", "Announce", "Undo", "Update", "delete", ""} {
+		req := fx.post(t, map[string]any{"type": typ, "actor": fx.actor, "object": "https://gw.example/users/alice"})
+		req.Header.Del("Signature")
+		w := httptest.NewRecorder()
+		fx.g.handleInbox(w, req, "")
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("unsigned %q: status = %d, want 401", typ, w.Code)
+		}
+	}
+	if fr.route() != "" {
+		t.Fatalf("route = %q, an unsigned activity reached Warpnet", fr.route())
+	}
+}
+
 func TestStringField(t *testing.T) {
 	m := map[string]any{
 		"str": "https://m/1",

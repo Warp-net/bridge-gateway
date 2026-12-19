@@ -188,14 +188,20 @@ func (g *Gateway) resolveActorID(ctx context.Context, handle string) (string, er
 		if u, perr := url.Parse(actorURL); perr == nil && g.isSelfHost(u.Hostname()) {
 			return "", fmt.Errorf("mastodon: actor %s is served by this gateway: %w", actorURL, errSelfTarget)
 		}
+		if u, perr := url.Parse(actorURL); perr == nil && isMostrHost(u.Hostname()) {
+			return "", fmt.Errorf("mastodon: actor %s: %w", actorURL, errForeignHandle)
+		}
 		return actorURL, nil
 	}
 	name, instance, ok := strings.Cut(strings.TrimPrefix(handle, "@"), "@")
-	if !ok || name == "" || instance == "" || g.foreignHandle != nil && g.foreignHandle(handle) {
+	if !ok || name == "" || instance == "" {
 		return "", fmt.Errorf("mastodon: %q is not a name@instance handle", handle)
 	}
+	if g.foreignHandle != nil && g.foreignHandle(handle) {
+		return "", fmt.Errorf("mastodon: %q: %w", handle, errForeignHandle)
+	}
 	if isMostrHost(instance) {
-		return "", fmt.Errorf("mastodon: %q is a Mostr copy of a Nostr account", handle)
+		return "", fmt.Errorf("mastodon: %q is a Mostr copy of a Nostr account: %w", handle, errForeignHandle)
 	}
 	if g.isSelfHost(instance) {
 		return "", fmt.Errorf("mastodon: %q is a Warpnet user served by this gateway: %w", handle, errSelfTarget)

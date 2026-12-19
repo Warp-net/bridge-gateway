@@ -103,6 +103,7 @@ var (
 	errActorMalformed = errors.New("actor document malformed")
 	errRemoteStatus   = errors.New("remote returned error status")
 	errSelfTarget     = errors.New("remote URL targets this gateway")
+	errForeignHandle  = errors.New("an account of another bridged network")
 	errBodyTooLarge   = errors.New("remote body exceeds the size limit")
 )
 

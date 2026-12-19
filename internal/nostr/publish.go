@@ -133,8 +133,11 @@ func (p *Publisher) target(ctx context.Context, id string) (nostrEvent, bool) {
 	return nostrEvent{}, false
 }
 
+// send signs ev at the current time unless ev carries its own.
 func (p *Publisher) send(ctx context.Context, sk [32]byte, ev nostrEvent, relays []string) {
-	ev.CreatedAt = time.Now().Unix()
+	if ev.CreatedAt == 0 {
+		ev.CreatedAt = time.Now().Unix()
+	}
 	signed, ok := signEvent(sk, ev)
 	if !ok {
 		warp.NetLog(p.network).Warnf("nostr: cannot sign a kind %d event", ev.Kind)
@@ -385,7 +388,21 @@ func (p *Publisher) PublishPost(owner string, t warp.Tweet) {
 	if content = strings.TrimSpace(content); content == "" {
 		return
 	}
-	p.send(ctx, sk, nostrEvent{Kind: KindNote, Content: content, Tags: tags}, nil)
+	p.send(ctx, sk, nostrEvent{Kind: KindNote, Content: content, Tags: tags, CreatedAt: postTime(t)}, nil)
+}
+
+// postTime dates a note by when the post was written, or last edited, so
+// clients sort it among the user's posts by that and not by when the gateway
+// noticed it. A node clock running ahead is capped: relays refuse the future.
+func postTime(t warp.Tweet) int64 {
+	at := t.CreatedAt
+	if t.UpdatedAt != nil && t.UpdatedAt.After(at) {
+		at = *t.UpdatedAt
+	}
+	if now := time.Now(); at.IsZero() || at.After(now) {
+		return now.Unix()
+	}
+	return at.Unix()
 }
 
 // DeletePost asks relays to drop every published version of a post.

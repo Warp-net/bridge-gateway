@@ -61,6 +61,16 @@ func (g *Gateway) handleInbox(w http.ResponseWriter, r *http.Request, user strin
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
+	// A Delete changes nothing here, so it needs no signature. Checking one
+	// fails for a deleted account, whose key is gone, and its server would
+	// keep redelivering the Delete for days.
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(body, &head) == nil && head.Type == TypeDelete {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
 	keyID, err := verifyRequest(r, body, func(keyID string) (*rsa.PublicKey, error) {
 		return g.fetchKey(r.Context(), keyID)
 	})
@@ -117,8 +127,6 @@ func (g *Gateway) handleInbox(w http.ResponseWriter, r *http.Request, user strin
 			log.Warnf("inbox: delivery pool full, asking %s to retry", remoteActor)
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 		}
-	case TypeDelete:
-		g.handleDelete(w, raw)
 	default:
 		g.handleInboundActivity(r.Context(), w, typ, raw)
 	}
@@ -159,17 +167,6 @@ func (g *Gateway) handleInboundActivity(ctx context.Context, w http.ResponseWrit
 		log.Warnf("inbox: delivery pool full, dropping %s from %s", typ, raw[keyActor])
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 	}
-}
-
-// handleDelete is a stub. The gateway can't delete on the owner's node (deletion
-// is the owner-only PRIVATE_DELETE_TWEET route), so it acknowledges the activity
-// — stopping peer retries — and logs the target so it can be removed manually
-// through direct node access.
-func (g *Gateway) handleDelete(w http.ResponseWriter, raw map[string]any) {
-	log.Infof("inbox: Delete from %s for %s acknowledged; gateway cannot delete "+
-		"(owner-only) — remove it on the node directly if needed",
-		stringField(raw, keyActor), stringField(raw, keyObject))
-	w.WriteHeader(http.StatusAccepted)
 }
 
 // acceptFollow resolves the follower's inbox and delivers a signed Accept.

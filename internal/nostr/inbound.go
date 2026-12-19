@@ -248,6 +248,9 @@ func (in *nostrInbound) onEvent(ev nostrEvent) {
 		}
 	}
 	in.mu.Unlock()
+	if len(follows)+len(unfollows) > 0 && in.bridgedAuthor(ev.PubKey) {
+		return
+	}
 
 	keysChanged := false
 	for _, owner := range follows {
@@ -272,6 +275,17 @@ func (in *nostrInbound) onEvent(ev nostrEvent) {
 	if keysChanged {
 		in.notify() // the followers' subscription must cover the new key set
 	}
+}
+
+// bridgedAuthor reports a list author whose profile the bridge refuses to show:
+// the key of a Warpnet user this gateway published, one not used since the
+// gateway started, or a Mostr copy. Its list mirrors follows made elsewhere,
+// and the node, unable to look its author up, would refuse each of them.
+func (in *nostrInbound) bridgedAuthor(pk string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), nostrPublishTimeout)
+	defer cancel()
+	p, ok := in.pub.bridge.profile(ctx, pk)
+	return ok && droppedNostrEvent(p, in.pub.bridge.selfHost)
 }
 
 func (in *nostrInbound) deliver(owner, follower string, undo bool) bool {

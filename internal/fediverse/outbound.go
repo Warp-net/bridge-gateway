@@ -30,6 +30,7 @@ package fediverse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -177,7 +178,9 @@ func (p *followPoller) poll() error {
 		actorURL, rerr := p.resolver.resolveActorID(ctx, id)
 		cancel()
 		if rerr != nil {
-			warp.NetLog(p.network).Warnf("follow poll: resolving %s: %v", id, rerr)
+			if !errors.Is(rerr, errForeignHandle) { // a Nostr account is followed on Nostr
+				warp.NetLog(p.network).Warnf("follow poll: resolving %s: %v", id, rerr)
+			}
 			continue
 		}
 		current[actorURL] = true
