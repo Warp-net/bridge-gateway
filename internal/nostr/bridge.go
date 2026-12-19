@@ -414,17 +414,26 @@ func (b *Bridge) GetTweets(ctx context.Context, handle string, limit *uint64, cu
 	if limit != nil && *limit > 0 {
 		n = min(int(*limit), nostrMaxPage) //nolint:gosec // bounded above
 	}
-	f := nostrFilter{Kinds: []int{KindNote, kindRepost, kindGenericRepost, kindPoll}, Authors: []string{pk}, Limit: n}
+	f := nostrFilter{Kinds: []int{KindNote, kindRepost, kindGenericRepost, kindPoll}, Authors: []string{pk}, Limit: n + 1}
 	if cursor != nil {
 		if until, err := strconv.ParseInt(*cursor, 10, 64); err == nil && until > 0 {
 			f.Until = until
 		}
 	}
-	// Each relay returns its own n newest; merged, they cover different spans,
+	// Each relay returns its own n+1 newest; merged, they cover different spans,
 	// so only the n newest overall are contiguous and the cursor follows them.
+	// Notes of the second the page ends on move to the next page together: the
+	// cursor is a second, and one left behind would be skipped.
 	evs := b.relays.fetch(ctx, b.authorRelays(ctx, pk), f)
 	if len(evs) > n {
-		evs = evs[:n]
+		cut := n
+		for cut > 0 && evs[cut-1].CreatedAt == evs[n].CreatedAt {
+			cut--
+		}
+		if cut == 0 {
+			cut = n // one second fills the page; the rest of it is lost
+		}
+		evs = evs[:cut]
 	}
 	resp := warp.TweetsResponse{UserId: handle, Tweets: []warp.Tweet{}}
 	if len(evs) > 0 {

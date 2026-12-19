@@ -188,3 +188,53 @@ func TestNostrLiveNoteKeepsItsDate(t *testing.T) {
 		t.Fatalf("tweet = %+v, want created %d", tw, at)
 	}
 }
+
+// The cursor is a second. Notes written in the same second must not be split
+// by a page boundary, or the ones left on the far side are never shown.
+func TestNostrFeedPagesKeepNotesOfOneSecondTogether(t *testing.T) {
+	for name, seconds := range map[string][]int64{
+		"a pair on the boundary":        {0, 1, 2, 2, 3},
+		"a run past the boundary":       {0, 1, 1, 1, 2},
+		"the whole first page and more": {0, 0, 0, 1},
+		"every note apart":              {0, 1, 2, 3, 4, 5, 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			relay := nostrtest.NewRelay(t)
+			alice := nostrtest.NewKey()
+			now := time.Now().Unix()
+			want := map[string]bool{}
+			for i, ago := range seconds {
+				ev := alice.Sign(t, KindNote, fmt.Sprint(i), now-ago)
+				relay.Add(ev)
+				want[ev.Content] = true
+			}
+			b := testNostrBridge(t, relay)
+			got := map[string]bool{}
+			var cursor *string
+			limit := uint64(3)
+			for range 10 {
+				page, err := b.GetTweets(testCtx(t), Handle(alice.PK), &limit, cursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tw := range page.Tweets {
+					if got[tw.Text] {
+						t.Fatalf("note %s on two pages", tw.Text)
+					}
+					got[tw.Text] = true
+				}
+				if page.Cursor == "" {
+					break
+				}
+				c := page.Cursor
+				cursor = &c
+			}
+			if name == "the whole first page and more" {
+				return // more notes in one second than a page holds: some are lost
+			}
+			if len(got) != len(want) {
+				t.Fatalf("paged %d notes of %d: %v", len(got), len(want), got)
+			}
+		})
+	}
+}
