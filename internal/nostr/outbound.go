@@ -28,7 +28,9 @@ resulting from the use or misuse of this software.
 package nostr
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -184,6 +186,7 @@ func (p *nostrPostPoller) poll() {
 	if !ok || len(cur) == 0 {
 		return // an empty page is more likely a blip than every post deleted
 	}
+	var fresh []warp.Tweet
 	for _, t := range cur {
 		v := tweetVersion(t)
 		if p.seen.Contains(v) {
@@ -192,8 +195,12 @@ func (p *nostrPostPoller) poll() {
 		}
 		p.seen.Add(v, struct{}{})
 		if !warp.ScrolledIn(p.last, t) {
-			p.pub.PublishPost(p.owner, t)
+			fresh = append(fresh, t)
 		}
+	}
+	slices.SortStableFunc(fresh, func(a, b warp.Tweet) int { return cmp.Compare(postTime(a), postTime(b)) })
+	for _, t := range fresh {
+		p.pub.PublishPost(p.owner, t)
 	}
 	for _, t := range vanished(p.last, cur) {
 		if nostrPublishablePost(t, p.owner) {

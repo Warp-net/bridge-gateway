@@ -29,6 +29,7 @@ package fediverse
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/Warp-net/bridge-gateway/internal/warp"
@@ -112,7 +113,8 @@ func (p *tweetPoller) poll(ctx context.Context) {
 	if !ok {
 		return
 	}
-	newCount, pubCount := 0, 0
+	newCount := 0
+	var fresh []warp.Tweet
 	for _, t := range tweets {
 		if p.seen.Contains(t.Id) {
 			p.seen.Add(t.Id, struct{}{}) // refresh TTL while the id is still in the feed
@@ -124,12 +126,16 @@ func (p *tweetPoller) poll(ctx context.Context) {
 		}
 		newCount++
 		if warp.PublishableTweet(t, p.owner) {
-			pubCount++
-			p.publish(ctx, p.owner, t)
+			fresh = append(fresh, t)
 		}
 	}
+	// Followers order a feed by arrival, so posts go out oldest first.
+	slices.SortStableFunc(fresh, func(a, b warp.Tweet) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	for _, t := range fresh {
+		p.publish(ctx, p.owner, t)
+	}
 	p.last = tweets
-	warp.NetLog(p.network).Infof("poller: %s: fetched %d, new %d, publishable %d", p.owner, len(tweets), newCount, pubCount)
+	warp.NetLog(p.network).Infof("poller: %s: fetched %d, new %d, publishable %d", p.owner, len(tweets), newCount, len(fresh))
 }
 
 func (p *tweetPoller) fetch() ([]warp.Tweet, bool) {
