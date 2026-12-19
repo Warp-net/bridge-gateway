@@ -163,6 +163,55 @@ func TestNostrInboundSkipsLockedAndOwnKeys(t *testing.T) {
 	}
 }
 
+// The gateway publishes each Warpnet user's follow list under the user's key.
+// Before the gateway uses that key again after a restart it does not know it
+// as its own, but the key's profile names the user through a proxy tag on the
+// gateway; such a list is the user's native follows, not a Nostr account's.
+func TestNostrInboundSkipsListsOfBridgedAuthors(t *testing.T) {
+	now := time.Now().Unix()
+	for name, tag := range map[string][]string{
+		"a Warpnet user's key published by this gateway": {"proxy", "https://gw.example/users/01M996JNZT68CPXRQP7B761DVV", "web"},
+		"a Mostr copy of a Fediverse account":            {"proxy", "https://mastodon.social/users/bob", "activitypub"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nodes := &inboundNodes{}
+			in, fx := newTestInbound(t, nodes, aliceULID)
+			author := nostrtest.NewKey()
+			fx.relay.Add(author.Sign(t, KindProfile, `{"name":"Dan"}`, now, tag))
+
+			in.onEvent(followList(author.PK, 10, fx.pk(t, aliceULID)))
+			if calls := nodes.take(); len(calls) != 0 {
+				t.Fatalf("calls = %+v, want none", calls)
+			}
+			if _, followers := in.keys(); len(followers) != 0 {
+				t.Fatalf("followers watched = %v", followers)
+			}
+		})
+	}
+}
+
+func TestNostrInboundDeliversListsOfNostrAccounts(t *testing.T) {
+	now := time.Now().Unix()
+	for name, tags := range map[string][][]string{
+		"a plain profile":                  nil,
+		"a profile proxied from elsewhere": {{"proxy", "https://other-gw.example/users/01M996JNZT68CPXRQP7B761DVV", "web"}},
+		"a profile with an unrelated tag":  {{"t", "warpnet"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nodes := &inboundNodes{}
+			in, fx := newTestInbound(t, nodes, aliceULID)
+			author := nostrtest.NewKey()
+			fx.relay.Add(author.Sign(t, KindProfile, `{"name":"Fan"}`, now, tags...))
+
+			in.onEvent(followList(author.PK, 10, fx.pk(t, aliceULID)))
+			if calls := nodes.take(); len(calls) != 1 || calls[0].route != warp.RoutePostFollow ||
+				calls[0].ev.FollowerId != Handle(author.PK) {
+				t.Fatalf("calls = %+v, want the follow delivered", calls)
+			}
+		})
+	}
+}
+
 func TestNostrInboundUnfollowOfAStoredFollower(t *testing.T) {
 	fan := nostrtest.NewKey().PK
 	nodes := &inboundNodes{followers: map[string][]string{aliceULID: {Handle(fan), "01NATIVEFOLLOWER", "x@mastodon.social"}}}
