@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -65,14 +66,14 @@ func TestTweetPollerRunSeedsThenFederates(t *testing.T) {
 func TestTweetPollerFetchFailures(t *testing.T) {
 	t.Run("a transport error yields no tweets", func(t *testing.T) {
 		p := newTweetPoller(errRequester{err: errors.New("down")}, "alice", nil)
-		if got := p.fetch(); got != nil {
+		if got, ok := p.fetch(); got != nil || ok {
 			t.Fatalf("tweets = %v", got)
 		}
 	})
 
 	t.Run("a malformed response yields no tweets", func(t *testing.T) {
 		p := newTweetPoller(rawRequester{body: []byte("not json")}, "alice", nil)
-		if got := p.fetch(); got != nil {
+		if got, ok := p.fetch(); got != nil || ok {
 			t.Fatalf("tweets = %v", got)
 		}
 	})
@@ -243,3 +244,197 @@ func (c *countingRequester) RequestUser(_, route string, payload any) ([]byte, e
 }
 
 func (c *countingRequester) count() int { return int(c.n.Load()) }
+
+// ownerFeed is a node serving the newest page of alice's posts, newest first,
+// at most pageSize of them, the way Warpnet does.
+type ownerFeed struct {
+	mu       sync.Mutex
+	posts    []warp.Tweet
+	pageSize int
+	down     bool
+	limited  bool
+}
+
+func (f *ownerFeed) Request(string, any) ([]byte, error) { return nil, errors.New("unused") }
+
+func (f *ownerFeed) RequestUser(_, route string, _ any) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case route != warp.RouteGetTweets:
+		return []byte(`["accepted"]`), nil
+	case f.down:
+		return nil, errors.New("node is offline")
+	case f.limited:
+		return []byte(`{"code":5001,"message":"middleware: too many requests for this route"}`), nil
+	}
+	page := f.posts
+	if len(page) > f.pageSize {
+		page = page[:f.pageSize]
+	}
+	return json.Marshal(warp.TweetsResponse{Tweets: page})
+}
+
+func (f *ownerFeed) post(t warp.Tweet) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.posts = append([]warp.Tweet{t}, f.posts...)
+}
+
+func (f *ownerFeed) remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, t := range f.posts {
+		if t.Id == id {
+			f.posts = append(f.posts[:i:i], f.posts[i+1:]...)
+			return
+		}
+	}
+}
+
+func (f *ownerFeed) set(down, limited bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down, f.limited = down, limited
+}
+
+func alicePost(id string, at time.Time) warp.Tweet {
+	return warp.Tweet{Id: id, UserId: "alice", CreatedAt: at}
+}
+
+// feedOf is alice's history, n posts an hour apart, newest first.
+func feedOf(n int) []warp.Tweet {
+	start := time.Now().Add(-time.Duration(n+1) * time.Hour)
+	posts := make([]warp.Tweet, n)
+	for i := range n {
+		posts[n-1-i] = alicePost(fmt.Sprintf("p%02d", i), start.Add(time.Duration(i)*time.Hour))
+	}
+	return posts
+}
+
+func recordingPoller(req warp.Requester) (*tweetPoller, *[]string) {
+	var published []string
+	p := newTweetPoller(req, "alice", func(_ context.Context, _ string, tw warp.Tweet) {
+		published = append(published, tw.Id)
+	})
+	return p, &published
+}
+
+// Deleting a post lets the next older one move into the page. That post is
+// months old; announcing it now put it at the top of every follower's feed.
+func TestTweetPollerSkipsAPostThatScrolledIntoThePage(t *testing.T) {
+	feed := &ownerFeed{posts: feedOf(25), pageSize: 20}
+	p, published := recordingPoller(feed)
+	if !p.seed() {
+		t.Fatal("seed failed")
+	}
+
+	feed.remove("p24") // the newest post
+	p.poll(context.Background())
+	feed.remove("p20")
+	feed.remove("p19")
+	p.poll(context.Background())
+	if len(*published) != 0 {
+		t.Fatalf("published = %v, old posts that scrolled in", *published)
+	}
+
+	feed.post(alicePost("fresh", time.Now()))
+	p.poll(context.Background())
+	if len(*published) != 1 || (*published)[0] != "fresh" {
+		t.Fatalf("published = %v, want only the post written now", *published)
+	}
+}
+
+// A post written while the newest one is deleted is new, though the page
+// shifts under it.
+func TestTweetPollerPublishesANewPostDespiteADeletion(t *testing.T) {
+	feed := &ownerFeed{posts: feedOf(25), pageSize: 20}
+	p, published := recordingPoller(feed)
+	p.seed()
+
+	feed.remove("p24")
+	feed.post(alicePost("fresh", time.Now()))
+	p.poll(context.Background())
+	if len(*published) != 1 || (*published)[0] != "fresh" {
+		t.Fatalf("published = %v, want the fresh post alone", *published)
+	}
+}
+
+// A post dated between two seen ones, which a node may hand over late, is
+// still within the page the poller saw and is published.
+func TestTweetPollerPublishesALatePostWithinThePage(t *testing.T) {
+	feed := &ownerFeed{posts: feedOf(5), pageSize: 20}
+	p, published := recordingPoller(feed)
+	p.seed()
+
+	late := alicePost("late", feed.posts[2].CreatedAt.Add(time.Minute))
+	feed.mu.Lock()
+	feed.posts = append(feed.posts[:2:2], append([]warp.Tweet{late}, feed.posts[2:]...)...)
+	feed.mu.Unlock()
+	p.poll(context.Background())
+	if len(*published) != 1 || (*published)[0] != "late" {
+		t.Fatalf("published = %v", *published)
+	}
+}
+
+// When the startup read fails the feed is unseen; the first good read must
+// seed it, not announce the whole page as new posts.
+func TestTweetPollerSeedsOnTheFirstGoodReadAfterAFailedStart(t *testing.T) {
+	for name, fail := range map[string]func(*ownerFeed){
+		"node offline": func(f *ownerFeed) { f.set(true, false) },
+		"rate limited": func(f *ownerFeed) { f.set(false, true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			feed := &ownerFeed{posts: feedOf(20), pageSize: 20}
+			fail(feed)
+			var mu sync.Mutex
+			var published []string
+			p := newTweetPoller(feed, "alice", func(_ context.Context, _ string, tw warp.Tweet) {
+				mu.Lock()
+				published = append(published, tw.Id)
+				mu.Unlock()
+			})
+			p.interval = 5 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go p.run(ctx)
+
+			time.Sleep(30 * time.Millisecond) // a few failed polls
+			feed.set(false, false)
+			waitFor(t, "the feed to be seeded", func() bool { return p.seen.Contains("p19") })
+			feed.post(alicePost("fresh", time.Now()))
+			waitFor(t, "the fresh post", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(published) > 0
+			})
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(published) != 1 || published[0] != "fresh" {
+				t.Fatalf("published = %v, history replayed", published)
+			}
+		})
+	}
+}
+
+// A failed read between good ones neither publishes nor forgets the page.
+func TestTweetPollerKeepsThePageAcrossAFailedRead(t *testing.T) {
+	feed := &ownerFeed{posts: feedOf(25), pageSize: 20}
+	p, published := recordingPoller(feed)
+	p.seed()
+
+	feed.set(true, false)
+	p.poll(context.Background())
+	feed.set(false, true)
+	p.poll(context.Background())
+	feed.set(false, false)
+	feed.remove("p24")
+	p.poll(context.Background())
+	if len(*published) != 0 {
+		t.Fatalf("published = %v", *published)
+	}
+	if len(p.last) != 20 {
+		t.Fatalf("last page = %d posts", len(p.last))
+	}
+}

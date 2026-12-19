@@ -180,20 +180,39 @@ func IsRateLimited(bt []byte) bool {
 	return resp.Code == event.RateLimitErrorCode
 }
 
-// FetchTweets reads the newest page of owner's tweets from their node; nil
-// when it cannot be read.
-func FetchTweets(req Requester, owner string) []Tweet {
+// FetchTweets reads the newest page of owner's tweets from their node; ok is
+// false when it cannot be read, so a failed read is never an empty feed.
+func FetchTweets(req Requester, owner string) (tweets []Tweet, ok bool) {
 	bt, err := req.RequestUser(owner, RouteGetTweets, GetAllTweetsEvent{UserId: owner})
+	if err == nil {
+		err = NodeResponseError(bt)
+	}
 	if err != nil {
 		NetLog(NetworkOf(req)).Errorf("poller: get tweets for %s: %v", owner, err)
-		return nil
+		return nil, false
 	}
 	var resp TweetsResponse
 	if jerr := json.Unmarshal(bt, &resp); jerr != nil {
 		NetLog(NetworkOf(req)).Errorf("poller: decode tweets: %v", jerr)
-		return nil
+		return nil, false
 	}
-	return resp.Tweets
+	return resp.Tweets, true
+}
+
+// ScrolledIn reports whether t is older than every post of prev, the page read
+// before: it was not just posted, it moved into the page because a newer post
+// was deleted, and publishing it would show an old post as new.
+func ScrolledIn(prev []Tweet, t Tweet) bool {
+	if len(prev) == 0 {
+		return false
+	}
+	oldest := prev[0].CreatedAt
+	for _, p := range prev[1:] {
+		if p.CreatedAt.Before(oldest) {
+			oldest = p.CreatedAt
+		}
+	}
+	return t.CreatedAt.Before(oldest)
 }
 
 func EnvOr(key, def string) string {

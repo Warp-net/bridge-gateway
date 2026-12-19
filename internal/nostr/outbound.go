@@ -121,6 +121,8 @@ type nostrPostPoller struct {
 	last    []warp.Tweet
 	profile string
 	polls   int
+	// seeded is false until a read of the feed succeeds.
+	seeded bool
 }
 
 func newNostrPostPoller(req warp.Requester, pub *Publisher, owner string) *nostrPostPoller {
@@ -154,10 +156,14 @@ func (p *nostrPostPoller) run(ctx context.Context) {
 	}
 }
 
+// seed marks the feed as seen so a restart doesn't replay history. A failed
+// read seeds nothing, and the next good one seeds instead of publishing.
 func (p *nostrPostPoller) seed() {
-	p.last = warp.FetchTweets(p.req, p.owner)
-	for _, t := range p.last {
-		p.seen.Add(tweetVersion(t), struct{}{})
+	if cur, ok := warp.FetchTweets(p.req, p.owner); ok {
+		p.last, p.seeded = cur, true
+		for _, t := range cur {
+			p.seen.Add(tweetVersion(t), struct{}{})
+		}
 	}
 	p.profile = p.pub.PublishProfile(p.owner, p.profile)
 }
@@ -170,9 +176,13 @@ func (p *nostrPostPoller) poll() {
 	if p.polls%nostrProfileEvery == 0 {
 		p.profile = p.pub.PublishProfile(p.owner, p.profile)
 	}
-	cur := warp.FetchTweets(p.req, p.owner)
-	if len(cur) == 0 {
-		return // a failed read is not an empty feed
+	if !p.seeded {
+		p.seed()
+		return
+	}
+	cur, ok := warp.FetchTweets(p.req, p.owner)
+	if !ok || len(cur) == 0 {
+		return // an empty page is more likely a blip than every post deleted
 	}
 	for _, t := range cur {
 		v := tweetVersion(t)
@@ -181,7 +191,9 @@ func (p *nostrPostPoller) poll() {
 			continue
 		}
 		p.seen.Add(v, struct{}{})
-		p.pub.PublishPost(p.owner, t)
+		if !warp.ScrolledIn(p.last, t) {
+			p.pub.PublishPost(p.owner, t)
+		}
 	}
 	for _, t := range vanished(p.last, cur) {
 		if nostrPublishablePost(t, p.owner) {

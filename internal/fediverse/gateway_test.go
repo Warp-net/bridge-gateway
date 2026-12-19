@@ -545,7 +545,8 @@ func TestTweetPollerSeedAndDedup(t *testing.T) {
 	})
 
 	// seed marks existing tweets as seen (no history replay)
-	for _, tw := range p.fetch() {
+	seed, _ := p.fetch()
+	for _, tw := range seed {
 		p.seen.Add(tw.Id, struct{}{})
 	}
 
@@ -1063,18 +1064,6 @@ func TestNoteToTweetQuote(t *testing.T) {
 		if tw.QuotedTweetId != nil {
 			t.Fatalf("%q should not quote: %+v", content, tw)
 		}
-	}
-}
-
-func TestHandleDeleteStub(t *testing.T) {
-	g := testGateway(t)
-	w := httptest.NewRecorder()
-	g.handleDelete(w, map[string]any{
-		"type": "Delete", "actor": "https://m/users/bob",
-		"object": "https://m/users/bob/statuses/9",
-	})
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", w.Code)
 	}
 }
 

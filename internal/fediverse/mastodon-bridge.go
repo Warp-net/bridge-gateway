@@ -191,8 +191,11 @@ func (g *Gateway) resolveActorID(ctx context.Context, handle string) (string, er
 		return actorURL, nil
 	}
 	name, instance, ok := strings.Cut(strings.TrimPrefix(handle, "@"), "@")
-	if !ok || name == "" || instance == "" || g.foreignHandle != nil && g.foreignHandle(handle) {
+	if !ok || name == "" || instance == "" {
 		return "", fmt.Errorf("mastodon: %q is not a name@instance handle", handle)
+	}
+	if g.foreignHandle != nil && g.foreignHandle(handle) {
+		return "", fmt.Errorf("mastodon: %q: %w", handle, errForeignHandle)
 	}
 	if isMostrHost(instance) {
 		return "", fmt.Errorf("mastodon: %q is a Mostr copy of a Nostr account", handle)
