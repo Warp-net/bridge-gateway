@@ -30,6 +30,7 @@ package fediverse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -120,6 +121,9 @@ func (s nodeFollowerStore) List(localUser string) ([]string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), resolveFollowerTimeout)
 			actorURL, rerr := s.resolver.resolveActorID(ctx, id)
 			cancel()
+			if errors.Is(rerr, errForeignHandle) {
+				continue // a Nostr follower, reached over Nostr
+			}
 			if rerr != nil {
 				log.Warnf("followers: resolving %s: %v", id, rerr)
 				continue
