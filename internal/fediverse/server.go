@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -138,6 +139,10 @@ type Gateway struct {
 	// urls don't spell it (see canonicalHandle). Transient, in memory.
 	handles *expirable.LRU[string, string]
 
+	// cooldowns holds host -> time until which a host that answered 429 is
+	// left alone, so a burst does not keep its rate limiter tripped.
+	cooldowns *expirable.LRU[string, time.Time]
+
 	// sf collapses concurrent identical signed GETs onto a single upstream
 	// round-trip. getCache only dedupes sequential bursts (it fills after a
 	// request returns), so the overlapping author/stats/context fetches a reply
@@ -177,6 +182,12 @@ const (
 	// bounded and in memory only.
 	actorIDsTTL  = time.Hour
 	actorIDsSize = 2048
+
+	// rateLimitCooldown applies when a 429 carries no Retry-After; Misskey's
+	// media CDN lifted its block after about 9 s.
+	rateLimitCooldown    = 10 * time.Second
+	maxRateLimitCooldown = time.Minute
+	cooldownsSize        = 256
 )
 
 func (g *Gateway) baseURL() string            { return "https://" + g.Host }
@@ -706,6 +717,15 @@ func (g *Gateway) sendRetry(ctx context.Context, limit int64, newReq func() (*ht
 		if rerr != nil {
 			return fmt.Errorf("%w: %w", rerr, retrier.ErrStopTrying)
 		}
+		if g.cooldowns != nil {
+			if until, ok := g.cooldowns.Get(req.URL.Host); ok {
+				select {
+				case <-ctx.Done():
+					return fmt.Errorf("%w: %w", ctx.Err(), retrier.ErrStopTrying)
+				case <-time.After(time.Until(until)):
+				}
+			}
+		}
 		if req.Header.Get("User-Agent") == "" {
 			req.Header.Set("User-Agent", UserAgent())
 		}
@@ -715,6 +735,13 @@ func (g *Gateway) sendRetry(ctx context.Context, limit int64, newReq func() (*ht
 		}
 		defer func() { _ = resp.Body.Close() }()
 		status, header = resp.StatusCode, resp.Header
+		if status == http.StatusTooManyRequests && g.cooldowns != nil {
+			wait := rateLimitCooldown
+			if secs, perr := strconv.Atoi(header.Get("Retry-After")); perr == nil && secs > 0 {
+				wait = min(time.Duration(secs)*time.Second, maxRateLimitCooldown)
+			}
+			g.cooldowns.Add(req.URL.Host, time.Now().Add(wait))
+		}
 		body, rerr = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if rerr != nil {
 			return rerr // truncated/transient read: retry

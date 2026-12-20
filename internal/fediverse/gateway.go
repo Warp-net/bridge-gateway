@@ -123,6 +123,7 @@ func New(cfg Config) (*Gateway, error) {
 		getCache:            expirable.NewLRU[string, cachedGet](getCacheSize, nil, getCacheTTL),
 		actorIDs:            expirable.NewLRU[string, string](actorIDsSize, nil, actorIDsTTL),
 		handles:             expirable.NewLRU[string, string](actorIDsSize, nil, actorIDsTTL),
+		cooldowns:           expirable.NewLRU[string, time.Time](cooldownsSize, nil, maxRateLimitCooldown),
 		logs:                cfg.Logs,
 		logsToken:           cfg.LogsToken,
 		allowPrivateTargets: cfg.AllowPrivateTargets,
