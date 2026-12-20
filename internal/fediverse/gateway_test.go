@@ -1358,6 +1358,63 @@ func TestSendRetry(t *testing.T) {
 	})
 }
 
+// Misskey's media CDN answers a feed's image burst with 429 for several
+// seconds; retrying inside that window only keeps the block alive. Every
+// request to a host that answered 429 must wait out its Retry-After.
+func TestSendRetryWaitsOutRateLimit(t *testing.T) {
+	g := testGateway(t)
+	g.retrier = retrier.New(time.Millisecond, 3, retrier.NoBackoff)
+	g.cooldowns = expirable.NewLRU[string, time.Time](cooldownsSize, nil, maxRateLimitCooldown)
+
+	var (
+		mu       sync.Mutex
+		arrivals []time.Time
+	)
+	limited := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		arrivals = append(arrivals, time.Now())
+		isFirst := len(arrivals) == 1
+		mu.Unlock()
+		if isFirst {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			close(limited)
+			return
+		}
+		w.Header().Set(HeaderContentType, "image/png")
+		_, _ = w.Write([]byte("png"))
+	}))
+	defer srv.Close()
+
+	errs := make(chan error, 2)
+	go func() {
+		_, _, err := g.fetchMedia(context.Background(), srv.URL+"/a.png")
+		errs <- err
+	}()
+	<-limited
+	go func() {
+		_, _, err := g.fetchMedia(context.Background(), srv.URL+"/b.png")
+		errs <- err
+	}()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("fetchMedia: %v", err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(arrivals) != 3 {
+		t.Fatalf("requests = %d, want 3 (one 429, then one per image)", len(arrivals))
+	}
+	for _, at := range arrivals[1:] {
+		if gap := at.Sub(arrivals[0]); gap < 900*time.Millisecond {
+			t.Fatalf("a request reached the host %v after its 429, want after Retry-After", gap)
+		}
+	}
+}
+
 func TestGetRepliesDereferencesURIItems(t *testing.T) {
 	g := testGateway(t)
 	var srv *httptest.Server
