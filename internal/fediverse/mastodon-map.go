@@ -78,6 +78,28 @@ func opaqueLocalPart(handle string) bool {
 	return true
 }
 
+// isMisskeyID reports whether a handle's local part may be a generated Misskey
+// user id (…/users/9m2tk6crxi) rather than a username. The lengths are those of
+// Misskey's id generators: aid, aidx, meid/objectid and ulid. A username of the
+// same shape matches too; it costs one actor fetch and keeps its name.
+func isMisskeyID(handle string) bool {
+	name, _, ok := strings.Cut(handle, "@")
+	if !ok {
+		return false
+	}
+	switch len(name) {
+	case 10, 16, 24, 26:
+	default:
+		return false
+	}
+	for _, r := range name {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 // canonicalHost is the spelling of an instance host a handle carries. Only the
 // canonical one resolves: Threads answers WebFinger for name@threads.net and
 // 404s the same account under any other spelling, so a handle built from an

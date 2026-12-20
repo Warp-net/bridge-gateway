@@ -244,7 +244,8 @@ func (g *Gateway) resolveActorID(ctx context.Context, handle string) (string, er
 // url-derived handle rather than dropping the activity.
 func (g *Gateway) canonicalHandle(ctx context.Context, actorURL string) string {
 	naive := handleFromActorURL(actorURL)
-	if !opaqueLocalPart(naive) {
+	isNumeric := opaqueLocalPart(naive)
+	if !isNumeric && !isMisskeyID(naive) {
 		return naive
 	}
 	u, perr := url.Parse(actorURL)
@@ -260,11 +261,14 @@ func (g *Gateway) canonicalHandle(ctx context.Context, actorURL string) string {
 	// public REST API, unauthenticated and in a fraction of the time a signed
 	// actor fetch takes. It is tried first because the actor fetch needs our own
 	// actor to be dereferenceable by the peer, and a peer in secure mode refuses
-	// it outright when it is not.
-	opaque := path.Base(strings.TrimRight(u.Path, "/"))
-	if handle := g.restHandleByID(ctx, u.Host, opaque); handle != "" {
-		g.rememberHandle(actorURL, handle)
-		return handle
+	// it outright when it is not. Only a numeric id may be asked for: Mastodon
+	// reads "12abc" as account 12 and would name a stranger.
+	if isNumeric {
+		opaque := path.Base(strings.TrimRight(u.Path, "/"))
+		if handle := g.restHandleByID(ctx, u.Host, opaque); handle != "" {
+			g.rememberHandle(actorURL, handle)
+			return handle
+		}
 	}
 	m, err := g.fetchActor(ctx, actorURL)
 	if err != nil {
