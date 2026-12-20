@@ -420,6 +420,22 @@ func TestOpaqueLocalPart(t *testing.T) {
 	}
 }
 
+func TestIsMisskeyID(t *testing.T) {
+	cases := map[string]bool{
+		"9m2tk6crxi@misskey.io":                 true,
+		"a692lnt0oxjv0bsj@misskey.io":           true,
+		"01HXYZABCDEFGHJKMNPQRSTVWX@misskey.io": true,
+		"vuta@misskey.io":                       false,
+		"kasa_2kasa@misskey.io":                 false,
+		"9m2tk6crxi":                            false,
+	}
+	for handle, want := range cases {
+		if got := isMisskeyID(handle); got != want {
+			t.Errorf("isMisskeyID(%q) = %v, want %v", handle, got, want)
+		}
+	}
+}
+
 func TestRestAccountToUser(t *testing.T) {
 	u := restAccountToUser("bob@threads.net", map[string]any{
 		"username": "bob", "display_name": "Bob", "note": "<p>hi</p>",

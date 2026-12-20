@@ -1379,6 +1379,32 @@ func TestCanonicalHandleResolvesAnOpaqueID(t *testing.T) {
 	}
 }
 
+// TestBoostNamesAMisskeyAuthor: Misskey serves actors under a generated id that
+// its WebFinger refuses, so a boost has to name its author by username.
+func TestBoostNamesAMisskeyAuthor(t *testing.T) {
+	b, _, f := newBridgeFixture(t)
+
+	author := f.URL("/users/9j8jbilt76")
+	f.ServeDoc("/users/9j8jbilt76", ContentTypeAP, map[string]any{
+		"id": author, "type": "Person", "preferredUsername": "fuurinnn",
+	})
+	f.ServeDoc("/notes/1", ContentTypeAP, fediversetest.Note(f.URL("/notes/1"), author, "hi"))
+
+	tweet, ok := b.activityToTweet(context.Background(), "vuta@"+f.Host(), map[string]any{
+		"type": TypeAnnounce, "object": f.URL("/notes/1"),
+	})
+	if !ok {
+		t.Fatal("boost was dropped")
+	}
+	if want := "fuurinnn@" + f.Host(); tweet.UserId != want || tweet.Username != want {
+		t.Errorf("author = (%q, %q), want %q", tweet.UserId, tweet.Username, want)
+	}
+	// Mastodon reads "9j8jbilt76" as account 9 and would name a stranger.
+	if n := f.HitCount("/api/v1/accounts/9j8jbilt76"); n != 0 {
+		t.Errorf("REST asked %d times for a non-numeric id, want 0", n)
+	}
+}
+
 // TestCanonicalHandleFallsBackWhenTheActorIsGone keeps an activity from being
 // dropped when the lookup fails.
 func TestCanonicalHandleFallsBackWhenTheActorIsGone(t *testing.T) {
