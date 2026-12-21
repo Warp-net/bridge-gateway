@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -329,4 +330,51 @@ func TestNostrInboundDeliversARepost(t *testing.T) {
 	if len(nodes.retweets) != 0 {
 		t.Fatalf("a repost of someone else's note is delivered: %+v", nodes.retweets)
 	}
+}
+
+// lateKeys is a node whose bridge key reaches the gateway only after a while.
+type lateKeys struct {
+	fakeNodeKeys
+	arrived atomic.Bool
+}
+
+func (l *lateKeys) BridgeKey(network, userID string) ([]byte, bool) {
+	if !l.arrived.Load() {
+		return nil, false
+	}
+	return l.fakeNodeKeys.BridgeKey(network, userID)
+}
+
+func TestNostrInboundWatchesAUserWhoseKeyArrivesLate(t *testing.T) {
+	ctx := testCtx(t)
+	fx := newPublishFixture(t)
+	source := &lateKeys{fakeNodeKeys: fakeNodeKeys{testSecret}}
+	fx.keys.source = source
+	nodes := &inboundNodes{}
+	in := newInbound(nodes, fx.pub)
+	in.resubscribeDelay, in.keyRetry = 0, 10*time.Millisecond
+	feed := &fakeFeed{}
+	feed.setOwners(aliceULID)
+	o := newOutbound(ctx, feed, fx.pub)
+	o.inbound = in
+	go in.Run(ctx)
+
+	o.scan()
+	time.Sleep(5 * in.keyRetry)
+	if owners, _ := in.keys(); len(owners) != 0 {
+		t.Fatalf("watched without a key: %v", owners)
+	}
+	source.arrived.Store(true)
+	alice := fx.pk(t, aliceULID)
+	nostrtest.WaitFor(t, "the repost subscription", func() bool { return fx.relay.Saw(`"kinds":[6,16]`) })
+
+	fx.pub.PublishPost(aliceULID, warp.Tweet{Id: "TWEET1", RootId: "TWEET1", UserId: aliceULID, Text: "hello nostr"})
+	post := fx.relay.Published(alice, KindNote)[0].ID.Hex()
+	fan := nostrtest.NewKey()
+	fx.relay.Add(fan.Sign(t, kindRepost, "", time.Now().Unix(), []string{"e", post}, []string{"p", alice}))
+	nostrtest.WaitFor(t, "the retweet", func() bool {
+		nodes.mu.Lock()
+		defer nodes.mu.Unlock()
+		return len(nodes.retweets) == 1 && nodes.retweets[0].Id == "TWEET1"
+	})
 }
