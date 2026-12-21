@@ -47,6 +47,7 @@ import (
 const (
 	nostrInboundMaxKeys     = 1000
 	nostrInboundRefresh     = 30 * time.Minute
+	nostrInboundKeyRetry    = 5 * time.Second
 	nostrInboundPageSize    = uint64(100)
 	nostrInboundMaxPages    = 100
 	nostrInboundStoredLists = 1 // asks relays for stored lists too, not only new ones
@@ -64,6 +65,7 @@ type nostrInbound struct {
 	changed   chan struct{}
 
 	resubscribeDelay time.Duration
+	keyRetry         time.Duration
 }
 
 func newInbound(req warp.Requester, pub *Publisher) *nostrInbound {
@@ -76,15 +78,28 @@ func newInbound(req warp.Requester, pub *Publisher) *nostrInbound {
 		applied:          map[string]int64{},
 		changed:          make(chan struct{}, 1),
 		resubscribeDelay: nostrResubscribeDelay,
+		keyRetry:         nostrInboundKeyRetry,
+	}
+}
+
+// watch adds owner as soon as their node has sent its bridge key: a gateway
+// that has just started knows no keys yet.
+func (in *nostrInbound) watch(ctx context.Context, owner string) {
+	for !in.add(owner) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(in.keyRetry):
+		}
 	}
 }
 
 // add watches a consenting user's key and loads their Nostr followers from
-// their node.
-func (in *nostrInbound) add(owner string) {
+// their node. It reports false while the key is unknown.
+func (in *nostrInbound) add(owner string) bool {
 	pk, ok := in.pub.keys.pubKey(in.pub.network, owner)
 	if !ok {
-		return
+		return false
 	}
 	stored := in.storedFollowers(owner)
 	in.mu.Lock()
@@ -94,6 +109,7 @@ func (in *nostrInbound) add(owner string) {
 	}
 	in.mu.Unlock()
 	in.notify()
+	return true
 }
 
 func (in *nostrInbound) storedFollowers(owner string) []string {

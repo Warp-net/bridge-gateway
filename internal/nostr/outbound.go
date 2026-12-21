@@ -109,7 +109,7 @@ func (o *nostrOutbound) start(owner string) {
 	warp.NetLog(o.pub.network).Infof("nostr: publishing %s", owner)
 	go newNostrPostPoller(o.req, o.pub, owner).run(o.ctx)
 	if o.inbound != nil {
-		go o.inbound.add(owner)
+		go o.inbound.watch(o.ctx, owner)
 	}
 }
 
